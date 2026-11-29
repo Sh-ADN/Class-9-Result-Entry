@@ -157,6 +157,7 @@ class NetworkManager {
             val students = mutableListOf<SummaryStudent>()
             for (i in 0 until studentsArr.length()) {
                 val item = studentsArr.getJSONObject(i)
+                val group = item.optStringSafe("group").trim().ifEmpty { GROUP_UNASSIGNED }
                 students.add(
                     SummaryStudent(
                         oldRoll = item.getInt("oldRoll"),
@@ -164,9 +165,10 @@ class NetworkManager {
                         name = item.getString("name"),
                         totalMarks = item.getInt("totalMarks"),
                         failedCount = item.getInt("failedCount"),
-                        gpa = if (item.has("gpa") && !item.isNull("gpa")) item.getDouble("gpa") else null,
+                        gpa = item.optDoubleOrNull("gpa"),
                         category = item.getString("category"),
-                        newRoll = if (item.has("newRoll") && !item.isNull("newRoll")) item.getInt("newRoll") else null
+                        newRoll = item.optIntOrNull("newRoll"),
+                        group = group
                     )
                 )
             }
@@ -241,7 +243,9 @@ class NetworkManager {
                 throw Exception(jsonObj.getString("error"))
             }
             GenerateDocResponse(
-                docUrl = jsonObj.getString("docUrl")
+                docUrl = jsonObj.getString("docUrl"),
+                fontSize = jsonObj.optDoubleOrNull("fontSize"),
+                warning = jsonObj.optStringSafe("warning")
             )
         } else {
             throw Exception("Failed to generate doc: ${connection.responseCode}")

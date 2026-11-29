@@ -2,158 +2,85 @@ package com.abutorab.resultentry.ui
 
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModel
-import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.abutorab.resultentry.data.*
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.launch
 
-class CombinedResultViewModel(private val networkManager: NetworkManager) : ViewModel() {
-
-    private val _summary = MutableStateFlow<SummaryResponse?>(null)
-    val summary: StateFlow<SummaryResponse?> = _summary
-
-    private val _isLoading = MutableStateFlow(false)
-    val isLoading: StateFlow<Boolean> = _isLoading
-
-    private val _isCompiling = MutableStateFlow(false)
-    val isCompiling: StateFlow<Boolean> = _isCompiling
-
-    private val _isGenerating = MutableStateFlow(false)
-    val isGenerating: StateFlow<Boolean> = _isGenerating
-
-    private val _docUrl = MutableStateFlow<String?>(null)
-    val docUrl: StateFlow<String?> = _docUrl
-
-    private val _errorChannel = MutableStateFlow<String?>(null)
-    val errorChannel: StateFlow<String?> = _errorChannel
-
-    init {
-        fetchSummary()
-    }
-
-    fun fetchSummary() {
-        viewModelScope.launch {
-            _isLoading.value = true
-            try {
-                _summary.value = networkManager.getSummary()
-            } catch (e: Exception) {
-                _errorChannel.value = e.message ?: "Failed to fetch summary"
-            } finally {
-                _isLoading.value = false
-            }
-        }
-    }
-
-    fun compileResults() {
-        viewModelScope.launch {
-            _isCompiling.value = true
-            try {
-                networkManager.compileResults()
-                fetchSummary()
-            } catch (e: Exception) {
-                _errorChannel.value = e.message ?: "Failed to compile results"
-            } finally {
-                _isCompiling.value = false
-            }
-        }
-    }
-
-    fun generateDoc() {
-        viewModelScope.launch {
-            _isGenerating.value = true
-            try {
-                networkManager.compileResults()
-                val response = networkManager.generateDoc()
-                _docUrl.value = response.docUrl
-                fetchSummary()
-            } catch (e: Exception) {
-                _errorChannel.value = e.message ?: "Failed to generate document"
-            } finally {
-                _isGenerating.value = false
-            }
-        }
-    }
-
-    fun clearError() {
-        _errorChannel.value = null
-    }
-}
-
-val CombinedResultViewModelFactory = object : androidx.lifecycle.ViewModelProvider.Factory {
-    override fun <T : ViewModel> create(modelClass: Class<T>, extras: androidx.lifecycle.viewmodel.CreationExtras): T {
-        val application = (extras[androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as? com.abutorab.resultentry.MyApplication)
-            ?: com.abutorab.resultentry.MyApplication.instance
-        return CombinedResultViewModel(application.container.networkManager) as T
-    }
-}
-
-// Formatting utilities
-fun Int.toBengali(): String {
-    val banglaDigits = arrayOf('০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯')
-    return this.toString().map { if (it.isDigit()) banglaDigits[it - '0'] else it }.joinToString("")
-}
-
-fun formatRollSection(roll: Int, section: String): String {
-    val rollStr = roll.toString().padStart(2, '0').map { 
-        val banglaDigits = arrayOf('০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯')
-        if (it.isDigit()) banglaDigits[it - '0'] else it 
-    }.joinToString("")
-    val secStr = when(section.uppercase()) {
-        "A" -> "ক"
-        "B" -> "খ"
-        "C" -> "গ"
-        else -> section
-    }
-    return "$rollStr$secStr"
-}
-
-fun mapCategory(category: String): Pair<String, androidx.compose.ui.graphics.Color> {
-    return when (category) {
-        "MERIT" -> "মেধাতালিকা" to androidx.compose.ui.graphics.Color(0xFF4CAF50)
-        "1ST_CONSIDERATION" -> "১ম বিবেচনা" to androidx.compose.ui.graphics.Color(0xFFFFC107)
-        "2ND_CONSIDERATION" -> "২য় বিবেচনা" to androidx.compose.ui.graphics.Color(0xFFFF9800)
-        "SPECIAL_CONSIDERATION" -> "বিশেষ বিবেচনা" to androidx.compose.ui.graphics.Color(0xFFF44336)
-        "NOT_PASSED" -> "অনুত্তীর্ণ" to androidx.compose.ui.graphics.Color(0xFF757575)
-        else -> category to androidx.compose.ui.graphics.Color.Gray
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun CombinedResultScreen(
     onNavigateBack: () -> Unit,
     viewModel: CombinedResultViewModel = viewModel(factory = CombinedResultViewModelFactory)
 ) {
-    val summary by viewModel.summary.collectAsState()
-    val isLoading by viewModel.isLoading.collectAsState()
-    val isCompiling by viewModel.isCompiling.collectAsState()
-    val isGenerating by viewModel.isGenerating.collectAsState()
-    val docUrl by viewModel.docUrl.collectAsState()
-    val error by viewModel.errorChannel.collectAsState()
-
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
 
-    LaunchedEffect(error) {
-        error?.let {
-            snackbarHostState.showSnackbar(it)
-            viewModel.clearError()
+    LaunchedEffect(uiState.snackbarMessage) {
+        uiState.snackbarMessage?.let { message ->
+            snackbarHostState.showSnackbar(message)
+            viewModel.clearSnackbarMessage()
         }
+    }
+
+    val openDoc: (String) -> Unit = { url ->
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+        context.startActivity(intent)
+    }
+
+    val shareFilteredCsv: () -> Unit = {
+        val csv = viewModel.buildCurrentCsv()
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Combined Result CSV")
+            putExtra(Intent.EXTRA_TEXT, csv)
+        }
+        context.startActivity(Intent.createChooser(sendIntent, "CSV শেয়ার করুন"))
+    }
+
+    uiState.errorDialog?.let { error ->
+        SelectableErrorAlertDialog(
+            state = error,
+            onDismiss = { viewModel.dismissErrorDialog() }
+        )
+    }
+
+    uiState.docWarningDialog?.let { warningState ->
+        DocWarningAlertDialog(
+            state = warningState,
+            onOpenDoc = openDoc,
+            onDismiss = { viewModel.dismissDocWarningDialog() }
+        )
     }
 
     Scaffold(
@@ -161,8 +88,36 @@ fun CombinedResultScreen(
             TopAppBar(
                 title = { Text("Combined Result") },
                 navigationIcon = {
-                    IconButton(onClick = onNavigateBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                    IconButton(
+                        onClick = onNavigateBack,
+                        modifier = Modifier.testTag("combined_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back"
+                        )
+                    }
+                },
+                actions = {
+                    IconButton(
+                        onClick = shareFilteredCsv,
+                        enabled = uiState.orderedFilteredStudents.isNotEmpty(),
+                        modifier = Modifier.testTag("share_csv_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "CSV শেয়ার করুন"
+                        )
+                    }
+                    IconButton(
+                        onClick = { viewModel.fetchSummary() },
+                        enabled = !uiState.isLoading,
+                        modifier = Modifier.testTag("refresh_summary_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "রিফ্রেশ"
+                        )
                     }
                 }
             )
@@ -174,140 +129,99 @@ fun CombinedResultScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            if (isLoading && summary == null) {
+            if (uiState.isLoading && !uiState.isLoaded) {
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
-            
-            // Actions
-            Column(modifier = Modifier.padding(16.dp)) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Button(
-                        onClick = { viewModel.compileResults() },
-                        enabled = !isCompiling,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        if (isCompiling) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-                        Text("Compile Results")
-                    }
-                    
-                    Button(
-                        onClick = { viewModel.generateDoc() },
-                        enabled = !isGenerating && !isCompiling,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        if (isGenerating) {
-                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Spacer(modifier = Modifier.width(8.dp))
-                        }
-                        Text("Generate Result Doc")
-                    }
-                }
 
-                if (docUrl != null) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = {
-                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(docUrl))
-                            context.startActivity(intent)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("View Result Doc")
-                    }
-                }
-            }
-            
-            // Summary
-            summary?.counts?.let { counts ->
-                Text(
-                    text = "মেধা ${counts.meritCount.toBengali()} · ১ম বিবেচনা ${counts.tier1Count.toBengali()} · ২য় বিবেচনা ${counts.tier2Count.toBengali()} · বিশেষ বিবেচনা ${counts.tier3Count.toBengali()} · উত্তীর্ণ ${counts.passCount.toBengali()} · অনুত্তীর্ণ ${counts.notPassedCount.toBengali()} · মোট ${counts.totalStudents.toBengali()}",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
-            
-            HorizontalDivider()
-            
-            // Table
-            summary?.students?.let { students ->
-                val categoryOrder = mapOf("MERIT" to 0, "1ST_CONSIDERATION" to 1, "2ND_CONSIDERATION" to 2, "SPECIAL_CONSIDERATION" to 3, "NOT_PASSED" to 4)
-                val sortedStudents = students.sortedBy { categoryOrder[it.category] ?: 99 }
-                
-                // M3 Pull To Refresh wrapper
-                androidx.compose.material3.pulltorefresh.PullToRefreshBox(
-                    isRefreshing = isLoading,
-                    onRefresh = { viewModel.fetchSummary() },
-                    modifier = Modifier.fillMaxSize()
-                ) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(sortedStudents) { student ->
-                            StudentSummaryRow(student)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-fun StudentSummaryRow(student: SummaryStudent) {
-    val (categoryText, categoryColor) = mapCategory(student.category)
-    
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
-        Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+            PullToRefreshBox(
+                isRefreshing = uiState.isLoading,
+                onRefresh = { viewModel.fetchSummary() },
+                modifier = Modifier.fillMaxSize()
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val rollLabel = if (student.newRoll != null) {
-                            "Roll: ${student.newRoll.toBengali()} (was ${formatRollSection(student.oldRoll, student.section)})"
-                        } else {
-                            formatRollSection(student.oldRoll, student.section)
-                        }
-                        Text(
-                            text = rollLabel,
-                            style = MaterialTheme.typography.titleMedium
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
+                    item(key = "actions_bar") {
+                        CombinedActionsBar(
+                            isCompiling = uiState.isCompiling,
+                            isGenerating = uiState.isGenerating,
+                            docUrl = uiState.docUrl,
+                            docFontSize = uiState.docFontSize,
+                            onCompile = { viewModel.compileResults() },
+                            onGenerateDoc = { viewModel.generateDoc() },
+                            onOpenDoc = openDoc
                         )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            color = categoryColor.copy(alpha = 0.2f),
-                            shape = MaterialTheme.shapes.small
-                        ) {
-                            Text(
-                                text = categoryText,
-                                color = categoryColor,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    }
+
+                    if (uiState.unassignedGroupCount > 0) {
+                        item(key = "missing_group_banner") {
+                            MissingGroupWarningBanner(
+                                unassignedCount = uiState.unassignedGroupCount,
+                                onClick = { viewModel.filterToUnassignedGroup() }
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = student.name,
-                        style = MaterialTheme.typography.bodyLarge
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("Marks: ${student.totalMarks}", style = MaterialTheme.typography.bodyMedium)
-                    Text("Failed: ${student.failedCount}", style = MaterialTheme.typography.bodyMedium)
-                    Text("GPA: ${student.gpa ?: "-"}", style = MaterialTheme.typography.bodyMedium)
+
+                    if (uiState.isLoaded) {
+                        item(key = "group_summary_section") {
+                            GroupSummarySection(
+                                groupSummaries = uiState.groupSummaries,
+                                totalStudents = uiState.totalStudents,
+                                totalPassed = uiState.totalPassed,
+                                totalFailed = uiState.totalFailed,
+                                isExpanded = uiState.isSummaryExpanded,
+                                currentFilter = uiState.filter,
+                                onToggleExpanded = { viewModel.toggleSummaryExpanded() },
+                                onApplySummaryFilter = { group, status, listCategory ->
+                                    viewModel.applyGroupSummaryFilter(group, status, listCategory)
+                                }
+                            )
+                        }
+
+                        item(key = "filter_panel") {
+                            CombinedFilterPanel(
+                                filter = uiState.filter,
+                                availableGroups = uiState.availableGroups,
+                                filteredCount = uiState.filteredCount,
+                                totalStudents = uiState.totalStudents,
+                                onSearchChange = { viewModel.setSearchQuery(it) },
+                                onGroupSelect = { viewModel.setSelectedGroup(it) },
+                                onSectionSelect = { viewModel.setSelectedSection(it) },
+                                onStatusSelect = { viewModel.setSelectedStatus(it) },
+                                onListCategorySelect = { viewModel.setSelectedListCategory(it) },
+                                onClearFilters = { viewModel.clearFilters() }
+                            )
+                            HorizontalDivider()
+                        }
+
+                        if (uiState.groupedStudents.isEmpty()) {
+                            item(key = "empty_state") {
+                                EmptyCombinedResultState(
+                                    hasActiveFilters = uiState.filter.hasActiveFilters,
+                                    onClearFilters = { viewModel.clearFilters() }
+                                )
+                            }
+                        } else {
+                            uiState.groupedStudents.forEach { section ->
+                                stickyHeader(key = "group_header_${section.group}") {
+                                    GroupStickyHeader(
+                                        group = section.group,
+                                        title = section.displayTitle,
+                                        count = section.students.size
+                                    )
+                                }
+                                itemsIndexed(
+                                    items = section.students,
+                                    key = { idx, student ->
+                                        "${section.group}_${student.section}_${student.oldRoll}_$idx"
+                                    }
+                                ) { _, student ->
+                                    StudentSummaryRow(student = student)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

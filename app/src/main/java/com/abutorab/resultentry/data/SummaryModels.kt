@@ -1,5 +1,16 @@
 package com.abutorab.resultentry.data
 
+const val GROUP_SCIENCE = "বিজ্ঞান"
+const val GROUP_BUSINESS = "ব্যবসায় শিক্ষা"
+const val GROUP_HUMANITIES = "মানবিক"
+const val GROUP_UNASSIGNED = "গ্রুপ অনির্ধারিত"
+
+const val CATEGORY_MERIT = "MERIT"
+const val CATEGORY_1ST_CONSIDERATION = "1ST_CONSIDERATION"
+const val CATEGORY_2ND_CONSIDERATION = "2ND_CONSIDERATION"
+const val CATEGORY_SPECIAL_CONSIDERATION = "SPECIAL_CONSIDERATION"
+const val CATEGORY_NOT_PASSED = "NOT_PASSED"
+
 data class SummaryStudent(
     val oldRoll: Int,
     val section: String,
@@ -8,7 +19,8 @@ data class SummaryStudent(
     val failedCount: Int,
     val gpa: Double?,
     val category: String,
-    val newRoll: Int?
+    val newRoll: Int?,
+    val group: String = GROUP_UNASSIGNED
 )
 
 data class SummaryCounts(
@@ -27,5 +39,7 @@ data class SummaryResponse(
 )
 
 data class GenerateDocResponse(
-    val docUrl: String
+    val docUrl: String,
+    val fontSize: Double? = null,
+    val warning: String = ""
 )
