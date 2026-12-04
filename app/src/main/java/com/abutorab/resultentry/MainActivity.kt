@@ -77,6 +77,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.abutorab.resultentry.data.StudentResult
 import com.abutorab.resultentry.ui.MainViewModel
 import com.abutorab.resultentry.ui.MainViewModelFactory
+import com.abutorab.resultentry.ui.RosterGroupChip
 import com.abutorab.resultentry.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -936,7 +937,7 @@ fun RosterScreen(
                 } else {
                     itemsIndexed(
                         items = displayResults,
-                        key = { _, it -> it.roster.roll },
+                        key = { _, it -> "${it.roster.section}_${it.roster.roll}" },
                         contentType = { _, _ -> "student_row" }
                     ) { index, result ->
                         val serialRank = if (selectedCategory != null) rankMap[result.roster.roll] else null
@@ -971,7 +972,9 @@ fun RosterScreen(
                                     showSnackbarMsg("শাখার শেষ শিক্ষার্থীর ফলাফল সম্পন্ন হয়েছে! 🎉")
                                 }
                             },
-                            onSave = viewModel::saveEntry,
+                            onSave = { roll, totalMarks, failedCount, gpa ->
+                                viewModel.saveEntry(result.roster.section, roll, totalMarks, failedCount, gpa)
+                            },
                             showSnackbar = showSnackbarMsg
                         )
                     }
@@ -981,7 +984,7 @@ fun RosterScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun QuickEditStudentRow(
     result: StudentResult,
@@ -996,12 +999,12 @@ fun QuickEditStudentRow(
     showSnackbar: (String) -> Unit
 ) {
     val isDark = isSystemInDarkTheme()
-    var isEdited by remember(result.roster.roll) { mutableStateOf(false) }
-    var saveStatus by remember(result.roster.roll) { mutableStateOf("idle") } // "idle", "saving", "saved"
+    var isEdited by remember(result.roster.section, result.roster.roll) { mutableStateOf(false) }
+    var saveStatus by remember(result.roster.section, result.roster.roll) { mutableStateOf("idle") } // "idle", "saving", "saved"
 
-    var totalMarks by remember(result.roster.roll) { mutableStateOf(result.entry?.totalMarks?.toString() ?: "") }
-    var failedCount by remember(result.roster.roll) { mutableStateOf(result.entry?.failedCount) }
-    var gpaDigits by remember(result.roster.roll) { 
+    var totalMarks by remember(result.roster.section, result.roster.roll) { mutableStateOf(result.entry?.totalMarks?.toString() ?: "") }
+    var failedCount by remember(result.roster.section, result.roster.roll) { mutableStateOf(result.entry?.failedCount) }
+    var gpaDigits by remember(result.roster.section, result.roster.roll) { 
         mutableStateOf(
             result.entry?.gpa?.let { gpaValue ->
                 var str = gpaValue.toString()
@@ -1100,6 +1103,15 @@ fun QuickEditStudentRow(
         onAutoAdvance()
     }
 
+    LaunchedEffect(saveStatus) {
+        if (saveStatus == "saved") {
+            delay(2000)
+            if (saveStatus == "saved") {
+                saveStatus = "idle"
+            }
+        }
+    }
+
     // Debounced Auto-Save Loop (800ms) - ONLY active when user has modified data, avoiding coroutine churn during scrolling
     if (isEdited) {
         LaunchedEffect(totalMarks, failedCount, gpaDigits) {
@@ -1116,19 +1128,15 @@ fun QuickEditStudentRow(
                     onSave(result.roster.roll, tm, fc, if (fc == 0) g else null)
                     isEdited = false
                     saveStatus = "saved"
-                    delay(2000)
-                    if (saveStatus == "saved") {
-                        saveStatus = "idle"
-                    }
                 }
             }
         }
     }
 
     // Keep latest edit values for onDispose save without creating Triple/Pair allocations on every frame
-    val onSaveLatest by rememberUpdatedState(onSave)
-    val latestValues = remember(result.roster.roll) {
+    val latestValues = remember(result.roster.section, result.roster.roll) {
         object {
+            var onSaveFn = onSave
             var edited = false
             var tmStr = ""
             var fc: Int? = null
@@ -1137,6 +1145,7 @@ fun QuickEditStudentRow(
             var gpaInvalid = false
         }
     }
+    latestValues.onSaveFn = onSave
     latestValues.edited = isEdited
     latestValues.tmStr = totalMarks
     latestValues.fc = failedCount
@@ -1144,7 +1153,7 @@ fun QuickEditStudentRow(
     latestValues.marksInvalid = isMarksInvalid
     latestValues.gpaInvalid = isGpaInvalid
     
-    DisposableEffect(result.roster.roll) {
+    DisposableEffect(result.roster.section, result.roster.roll) {
         onDispose {
             if (latestValues.edited && !latestValues.marksInvalid && !latestValues.gpaInvalid) {
                 val tm = latestValues.tmStr.toIntOrNull()
@@ -1152,7 +1161,8 @@ fun QuickEditStudentRow(
                 val g = latestValues.g
                 if (tm != null && fc != null) {
                     if (fc > 0 || (fc == 0 && g != null)) {
-                        onSaveLatest(result.roster.roll, tm, fc, if (fc == 0) g else null)
+                        latestValues.onSaveFn(result.roster.roll, tm, fc, if (fc == 0) g else null)
+                        saveStatus = "saved"
                     }
                 }
             }
@@ -1199,11 +1209,10 @@ fun QuickEditStudentRow(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     
-                    // Status Indicator Badge (Saving... / Saved / Synced / Draft / Not Started)
-                    // Status Indicator Badge + Auto-Advance Action Button
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // Status Indicator Badge + Group Chip + Auto-Advance Action Button
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         when (saveStatus) {
                             "saving" -> {
@@ -1301,6 +1310,11 @@ fun QuickEditStudentRow(
                                 }
                             }
                         }
+
+                        RosterGroupChip(
+                            studentGroup = result.roster.studentGroup,
+                            roll = result.roster.roll
+                        )
 
                         // Auto-Advance Next Action Pill
                         Surface(

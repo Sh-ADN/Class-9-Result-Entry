@@ -54,11 +54,13 @@ class NetworkManager {
                 val item = jsonArray.getJSONObject(i)
                 val roll = item.optIntOrNull("roll") ?: (i + 1)
                 val name = item.optStringSafe("name")
+                val studentGroup = item.optStringSafe("group").trim()
                 rosterList.add(
                     Roster(
                         roll = roll,
                         name = name,
-                        section = section
+                        section = section,
+                        studentGroup = studentGroup
                     )
                 )
             }

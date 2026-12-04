@@ -109,12 +109,11 @@ class MainViewModel(
         }
     }
 
-    fun saveEntry(roll: Int, totalMarks: Int, failedCount: Int, gpa: Double?) {
-        val sec = _section.value ?: return
+    fun saveEntry(section: String, roll: Int, totalMarks: Int, failedCount: Int, gpa: Double?) {
         viewModelScope.launch {
             val entry = Entry(
                 roll = roll,
-                section = sec,
+                section = section,
                 totalMarks = totalMarks,
                 failedCount = failedCount,
                 gpa = gpa,

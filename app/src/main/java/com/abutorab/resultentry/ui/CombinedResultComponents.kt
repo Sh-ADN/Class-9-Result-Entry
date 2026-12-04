@@ -127,7 +127,7 @@ private fun categoryColors(category: String): CategoryColors {
 }
 
 @Composable
-private fun groupAccentColor(group: String): Color {
+internal fun groupAccentColor(group: String): Color {
     val isDark = isSystemInDarkTheme()
     return when (canonicalGroup(group)) {
         GROUP_SCIENCE -> MaterialTheme.colorScheme.primary

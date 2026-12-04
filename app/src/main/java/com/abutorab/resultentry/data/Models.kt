@@ -8,7 +8,8 @@ enum class SyncState { DRAFT, SYNCED, ERROR }
 data class Roster(
     val roll: Int,
     val section: String,
-    val name: String
+    val name: String,
+    val studentGroup: String = ""
 )
 
 @Entity(primaryKeys = ["roll", "section"], tableName = "entry")
