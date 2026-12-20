@@ -65,8 +65,7 @@ class MainViewModel(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
-    private val _isSyncing = MutableStateFlow(false)
-    val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
+    val isSyncing: StateFlow<Boolean> = repository.isSyncing
 
     init {
         if (_section.value != null) {
@@ -88,6 +87,7 @@ class MainViewModel(
             try {
                 repository.refreshRoster(sec)
                 repository.refreshEntries(sec)
+                syncNow()
             } catch (e: Exception) {
                 e.printStackTrace()
             } finally {
@@ -98,13 +98,10 @@ class MainViewModel(
 
     fun syncNow() {
         viewModelScope.launch {
-            _isSyncing.value = true
             try {
                 repository.syncDrafts()
             } catch (e: Exception) {
                 e.printStackTrace()
-            } finally {
-                _isSyncing.value = false
             }
         }
     }
@@ -121,13 +118,7 @@ class MainViewModel(
                 localUpdatedAt = System.currentTimeMillis()
             )
             repository.saveEntryLocally(entry)
-            viewModelScope.launch {
-                try {
-                    repository.syncDrafts()
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
-            }
+            syncNow()
         }
     }
 }

@@ -984,6 +984,36 @@ fun RosterScreen(
     }
 }
 
+internal fun formatGpaDigits(gpa: Double?): String {
+    if (gpa == null) return ""
+    return String.format(java.util.Locale.US, "%.2f", gpa).replace(".", "")
+}
+
+internal fun isGpaComplete(digits: String): Boolean {
+    return digits.length == 3 && digits.all { it in '0'..'9' }
+}
+
+internal fun parseCompleteGpa(digits: String): Double? {
+    if (!isGpaComplete(digits)) return null
+    return "${digits[0]}.${digits.substring(1, 3)}".toDoubleOrNull()
+}
+
+internal fun isGpaDigitsInvalid(digits: String): Boolean {
+    if (digits.isEmpty()) return false
+    val firstDigit = digits.getOrNull(0)?.takeIf { it in '0'..'9' }?.digitToIntOrNull()
+    if (firstDigit != null && firstDigit > 5) return true
+    if (firstDigit == 5) {
+        val d1 = digits.getOrNull(1)?.takeIf { it in '0'..'9' }?.digitToIntOrNull()
+        val d2 = digits.getOrNull(2)?.takeIf { it in '0'..'9' }?.digitToIntOrNull()
+        if ((d1 != null && d1 > 0) || (d2 != null && d2 > 0)) return true
+    }
+    if (isGpaComplete(digits)) {
+        val gpa = parseCompleteGpa(digits) ?: return true
+        return gpa !in 0.0..5.0
+    }
+    return false
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun QuickEditStudentRow(
@@ -1004,18 +1034,29 @@ fun QuickEditStudentRow(
 
     var totalMarks by remember(result.roster.section, result.roster.roll) { mutableStateOf(result.entry?.totalMarks?.toString() ?: "") }
     var failedCount by remember(result.roster.section, result.roster.roll) { mutableStateOf(result.entry?.failedCount) }
-    var gpaDigits by remember(result.roster.section, result.roster.roll) { 
-        mutableStateOf(
-            result.entry?.gpa?.let { gpaValue ->
-                var str = gpaValue.toString()
-                if (str.endsWith(".0")) str = str.substring(0, str.length - 2)
-                str.replace(".", "")
-            } ?: ""
-        )
+    var gpaDigits by remember(result.roster.section, result.roster.roll) {
+        mutableStateOf(formatGpaDigits(result.entry?.gpa))
     }
 
-    val marksFocusRequester = remember { FocusRequester() }
-    val gpaFocusRequester = remember { FocusRequester() }
+    val marksFocusRequester = remember(result.roster.section, result.roster.roll) { FocusRequester() }
+    val gpaFocusRequester = remember(result.roster.section, result.roster.roll) { FocusRequester() }
+    var pendingGpaFocus by remember(result.roster.section, result.roster.roll) { mutableStateOf(false) }
+
+    // Keep latest edit values synchronously updated for auto-complete, Done, Save & Next, and onDispose
+    val latestValues = remember(result.roster.section, result.roster.roll) {
+        object {
+            var onSaveFn = onSave
+            var edited = false
+            var tmStr = ""
+            var fc: Int? = null
+            var gpaDigits = ""
+        }
+    }
+    latestValues.onSaveFn = onSave
+    latestValues.edited = isEdited
+    latestValues.tmStr = totalMarks
+    latestValues.fc = failedCount
+    latestValues.gpaDigits = gpaDigits
 
     LaunchedEffect(isTargetFocus) {
         if (isTargetFocus) {
@@ -1027,18 +1068,36 @@ fun QuickEditStudentRow(
         }
     }
 
+    LaunchedEffect(pendingGpaFocus, failedCount) {
+        if (pendingGpaFocus && failedCount == 0) {
+            // Wait briefly for AnimatedVisibility to compose/attach the GPA boxes before requesting focus
+            repeat(8) {
+                try {
+                    gpaFocusRequester.requestFocus()
+                    pendingGpaFocus = false
+                    return@LaunchedEffect
+                } catch (_: IllegalStateException) {
+                    delay(40)
+                } catch (_: Exception) {
+                    pendingGpaFocus = false
+                    return@LaunchedEffect
+                }
+            }
+            pendingGpaFocus = false
+        }
+    }
+
     LaunchedEffect(result.entry) {
         if (!isEdited && result.entry != null) {
             val newTm = result.entry.totalMarks.toString()
             val newFc = result.entry.failedCount
-            val newGpa = result.entry.gpa?.let { gpaValue ->
-                var str = gpaValue.toString()
-                if (str.endsWith(".0")) str = str.substring(0, str.length - 2)
-                str.replace(".", "")
-            } ?: ""
             if (totalMarks != newTm) totalMarks = newTm
             if (failedCount != newFc) failedCount = newFc
-            if (gpaDigits != newGpa) gpaDigits = newGpa
+            // Keep existing gpaDigits when failedCount > 0 saves gpa = null so 0 -> n -> 0 restores it
+            if (result.entry.gpa != null) {
+                val newGpa = formatGpaDigits(result.entry.gpa)
+                if (gpaDigits != newGpa) gpaDigits = newGpa
+            }
         }
     }
 
@@ -1051,25 +1110,32 @@ fun QuickEditStudentRow(
     val tmInt = totalMarks.toIntOrNull()
     val isMarksInvalid = totalMarks.isNotEmpty() && (tmInt == null || tmInt !in 0..1150)
 
-    val gpaDouble = when (gpaDigits.length) {
-        1 -> gpaDigits.toDoubleOrNull()
-        2 -> "${gpaDigits[0]}.${gpaDigits[1]}".toDoubleOrNull()
-        3 -> "${gpaDigits[0]}.${gpaDigits.substring(1, 3)}".toDoubleOrNull()
-        else -> null
-    }
-    val isGpaInvalid = gpaDigits.isNotEmpty() && (gpaDouble == null || gpaDouble !in 0.0..5.0)
+    val isGpaInvalid = isGpaDigitsInvalid(gpaDigits)
 
     val commitSaveNow: () -> Boolean = {
-        val tm = totalMarks.toIntOrNull()
-        val fc = failedCount
-        val g = gpaDouble
+        val tm = latestValues.tmStr.toIntOrNull()
+        val marksValid = tm != null && tm in 0..1150
+        val fc = latestValues.fc
+        val gDigits = latestValues.gpaDigits
 
-        if (tm != null && !isMarksInvalid && fc != null) {
-            if (fc > 0 || (fc == 0 && g != null && !isGpaInvalid)) {
-                onSave(result.roster.roll, tm, fc, if (fc == 0) g else null)
+        if (marksValid && fc != null) {
+            if (fc > 0) {
+                latestValues.onSaveFn(result.roster.roll, tm!!, fc, null)
+                latestValues.edited = false
                 isEdited = false
                 saveStatus = "saved"
                 true
+            } else if (fc == 0 && isGpaComplete(gDigits) && !isGpaDigitsInvalid(gDigits)) {
+                val g = parseCompleteGpa(gDigits)
+                if (g != null && g in 0.0..5.0) {
+                    latestValues.onSaveFn(result.roster.roll, tm!!, 0, g)
+                    latestValues.edited = false
+                    isEdited = false
+                    saveStatus = "saved"
+                    true
+                } else {
+                    false
+                }
             } else {
                 false
             }
@@ -1078,27 +1144,52 @@ fun QuickEditStudentRow(
         }
     }
 
-    fun handleAdvance() {
-        if (isEdited) {
-            val tm = totalMarks.toIntOrNull()
-            if (isMarksInvalid) {
+    fun requestMarksFocusSafely() {
+        try {
+            marksFocusRequester.requestFocus()
+        } catch (_: Exception) {}
+    }
+
+    fun handleAdvance(fromAutoComplete: Boolean = false) {
+        if (fromAutoComplete && !latestValues.edited) {
+            return
+        }
+        if (latestValues.edited) {
+            val tm = latestValues.tmStr.toIntOrNull()
+            val marksValid = tm != null && tm in 0..1150
+            val fc = latestValues.fc
+            val gDigits = latestValues.gpaDigits
+
+            if (!marksValid) {
                 showSnackbar("সঠিক মোট নম্বর দিন (০-১১৫০)")
+                requestMarksFocusSafely()
                 return
             }
-            if (failedCount == null) {
-                if (tm != null) {
-                    failedCount = 0
-                    isEdited = true
-                    gpaFocusRequester.requestFocus()
-                    showSnackbar("ফেল বিষয় ০ (পাস) ধরা হয়েছে — জিপিএ দিন")
+            if (fc == null) {
+                failedCount = 0
+                latestValues.fc = 0
+                isEdited = true
+                latestValues.edited = true
+                pendingGpaFocus = true
+                showSnackbar("ফেল বিষয় ০ (পাস) ধরা হয়েছে — জিপিএ দিন")
+                return
+            }
+            if (fc == 0) {
+                if (isGpaDigitsInvalid(gDigits)) {
+                    pendingGpaFocus = true
+                    showSnackbar("অনুগ্রহ করে বৈধ জিপিএ দিন (০.০ - ৫.০)")
                     return
                 }
-            } else if (failedCount == 0 && (gpaDouble == null || isGpaInvalid)) {
-                gpaFocusRequester.requestFocus()
-                showSnackbar("অনুগ্রহ করে বৈধ জিপিএ দিন (০.০ - ৫.০)")
+                if (!isGpaComplete(gDigits)) {
+                    pendingGpaFocus = true
+                    showSnackbar("সম্পূর্ণ ৩ অঙ্কের জিপিএ দিন (যেমন ৪.৮০)")
+                    return
+                }
+            }
+            if (!commitSaveNow()) {
+                showSnackbar("সম্পূর্ণ ও সঠিক তথ্য দিন")
                 return
             }
-            commitSaveNow()
         }
         onAutoAdvance()
     }
@@ -1112,57 +1203,47 @@ fun QuickEditStudentRow(
         }
     }
 
-    // Debounced Auto-Save Loop (800ms) - ONLY active when user has modified data, avoiding coroutine churn during scrolling
+    // Debounced Auto-Save Loop (1.5s of no typing) - ONLY active when user has modified data
     if (isEdited) {
         LaunchedEffect(totalMarks, failedCount, gpaDigits) {
-            if (isMarksInvalid || isGpaInvalid) return@LaunchedEffect
-
             val tm = totalMarks.toIntOrNull()
+            val marksValid = tm != null && tm in 0..1150
             val fc = failedCount
-            val g = gpaDouble
+            val gDigits = gpaDigits
+            val canSave = marksValid && fc != null && (
+                fc > 0 || (fc == 0 && isGpaComplete(gDigits) && !isGpaDigitsInvalid(gDigits))
+            )
 
-            if (tm != null && fc != null) {
-                if (fc > 0 || (fc == 0 && g != null)) {
-                    saveStatus = "saving"
-                    delay(800)
-                    onSave(result.roster.roll, tm, fc, if (fc == 0) g else null)
-                    isEdited = false
-                    saveStatus = "saved"
+            if (!canSave) {
+                if (saveStatus == "saving") {
+                    saveStatus = "idle"
                 }
+                return@LaunchedEffect
             }
+
+            saveStatus = "saving"
+            delay(1500)
+            commitSaveNow()
         }
     }
 
-    // Keep latest edit values for onDispose save without creating Triple/Pair allocations on every frame
-    val latestValues = remember(result.roster.section, result.roster.roll) {
-        object {
-            var onSaveFn = onSave
-            var edited = false
-            var tmStr = ""
-            var fc: Int? = null
-            var g: Double? = null
-            var marksInvalid = false
-            var gpaInvalid = false
-        }
-    }
-    latestValues.onSaveFn = onSave
-    latestValues.edited = isEdited
-    latestValues.tmStr = totalMarks
-    latestValues.fc = failedCount
-    latestValues.g = gpaDouble
-    latestValues.marksInvalid = isMarksInvalid
-    latestValues.gpaInvalid = isGpaInvalid
-    
     DisposableEffect(result.roster.section, result.roster.roll) {
         onDispose {
-            if (latestValues.edited && !latestValues.marksInvalid && !latestValues.gpaInvalid) {
+            if (latestValues.edited) {
                 val tm = latestValues.tmStr.toIntOrNull()
+                val marksValid = tm != null && tm in 0..1150
                 val fc = latestValues.fc
-                val g = latestValues.g
-                if (tm != null && fc != null) {
-                    if (fc > 0 || (fc == 0 && g != null)) {
-                        latestValues.onSaveFn(result.roster.roll, tm, fc, if (fc == 0) g else null)
-                        saveStatus = "saved"
+                val gDigits = latestValues.gpaDigits
+                if (marksValid && fc != null) {
+                    if (fc > 0) {
+                        latestValues.onSaveFn(result.roster.roll, tm!!, fc, null)
+                        latestValues.edited = false
+                    } else if (fc == 0 && isGpaComplete(gDigits) && !isGpaDigitsInvalid(gDigits)) {
+                        val g = parseCompleteGpa(gDigits)
+                        if (g != null && g in 0.0..5.0) {
+                            latestValues.onSaveFn(result.roster.roll, tm!!, 0, g)
+                            latestValues.edited = false
+                        }
                     }
                 }
             }
@@ -1326,7 +1407,7 @@ fun QuickEditStudentRow(
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { handleAdvance() }
+                                .clickable { handleAdvance(fromAutoComplete = false) }
                                 .testTag("auto_advance_button_${result.roster.roll}")
                         ) {
                             Row(
@@ -1352,9 +1433,11 @@ fun QuickEditStudentRow(
                 
                 OutlinedTextField(
                     value = totalMarks,
-                    onValueChange = { 
+                    onValueChange = {
                         totalMarks = it
+                        latestValues.tmStr = it
                         isEdited = true
+                        latestValues.edited = true
                     },
                     label = { Text("Total Marks") },
                     placeholder = { Text("0-1150") },
@@ -1364,18 +1447,20 @@ fun QuickEditStudentRow(
                     ),
                     keyboardActions = KeyboardActions(
                         onNext = {
-                            if (failedCount == null) {
+                            if (latestValues.fc == null) {
                                 failedCount = 0
+                                latestValues.fc = 0
                                 isEdited = true
-                                gpaFocusRequester.requestFocus()
-                            } else if (failedCount == 0) {
-                                gpaFocusRequester.requestFocus()
+                                latestValues.edited = true
+                                pendingGpaFocus = true
+                            } else if (latestValues.fc == 0) {
+                                pendingGpaFocus = true
                             } else {
-                                handleAdvance()
+                                handleAdvance(fromAutoComplete = false)
                             }
                         },
                         onDone = {
-                            handleAdvance()
+                            handleAdvance(fromAutoComplete = false)
                         }
                     ),
                     modifier = Modifier
@@ -1407,9 +1492,14 @@ fun QuickEditStudentRow(
                         FailedSubjectPill(
                             number = number,
                             isSelected = failedCount == number,
-                            onClick = { 
+                            onClick = {
                                 failedCount = number
+                                latestValues.fc = number
+                                if (number != 0) {
+                                    pendingGpaFocus = false
+                                }
                                 isEdited = true
+                                latestValues.edited = true
                             }
                         )
                     }
@@ -1422,9 +1512,12 @@ fun QuickEditStudentRow(
                         FailedSubjectPill(
                             number = number,
                             isSelected = failedCount == number,
-                            onClick = { 
+                            onClick = {
                                 failedCount = number
+                                latestValues.fc = number
+                                pendingGpaFocus = false
                                 isEdited = true
+                                latestValues.edited = true
                             }
                         )
                     }
@@ -1446,14 +1539,16 @@ fun QuickEditStudentRow(
                     Spacer(modifier = Modifier.height(4.dp))
                     GpaInputBoxes(
                         value = gpaDigits,
-                        onValueChange = { 
+                        onValueChange = {
                             gpaDigits = it
+                            latestValues.gpaDigits = it
                             isEdited = true
+                            latestValues.edited = true
                         },
                         isError = isGpaInvalid,
                         firstBoxFocusRequester = gpaFocusRequester,
-                        onComplete = {
-                            handleAdvance()
+                        onComplete = { fromAutoComplete ->
+                            handleAdvance(fromAutoComplete = fromAutoComplete)
                         }
                     )
                     if (isGpaInvalid) {
@@ -1518,32 +1613,51 @@ fun GpaInputBoxes(
     onValueChange: (String) -> Unit,
     isError: Boolean,
     firstBoxFocusRequester: FocusRequester? = null,
-    onComplete: () -> Unit = {}
+    onComplete: (Boolean) -> Unit = {}
 ) {
     val focusRequesters = remember { List(3) { FocusRequester() } }
     val box0Requester = firstBoxFocusRequester ?: focusRequesters[0]
     var pendingFocus by remember { mutableStateOf<Int?>(null) }
     val scope = rememberCoroutineScope()
+    val currentOnComplete by rememberUpdatedState(onComplete)
+    var autoCompleteJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            autoCompleteJob?.cancel()
+            autoCompleteJob = null
+        }
+    }
 
     if (pendingFocus != null) {
         LaunchedEffect(pendingFocus) {
-            pendingFocus?.let {
-                if (it == 0) box0Requester.requestFocus() else focusRequesters[it].requestFocus()
+            pendingFocus?.let { target ->
+                try {
+                    if (target == 0) box0Requester.requestFocus() else focusRequesters[target].requestFocus()
+                } catch (_: Exception) {}
                 pendingFocus = null
             }
         }
     }
 
-    fun setDigit(index: Int, digit: Char) {
+    fun setDigit(index: Int, digit: Char): String {
         val currentArray = CharArray(3) { i -> value.getOrElse(i) { ' ' } }
         currentArray[index] = digit
-        onValueChange(String(currentArray).trimEnd())
+        val updated = String(currentArray).trimEnd()
+        autoCompleteJob?.cancel()
+        autoCompleteJob = null
+        onValueChange(updated)
+        return updated
     }
 
-    fun clearDigit(index: Int) {
+    fun clearDigit(index: Int): String {
         val currentArray = CharArray(3) { i -> value.getOrElse(i) { ' ' } }
         currentArray[index] = ' '
-        onValueChange(String(currentArray).trimEnd())
+        val updated = String(currentArray).trimEnd()
+        autoCompleteJob?.cancel()
+        autoCompleteJob = null
+        onValueChange(updated)
+        return updated
     }
 
     Row(
@@ -1605,10 +1719,12 @@ fun GpaInputBoxes(
             onValueChange = { newStr ->
                 val digit = newStr.replace(Regex("[^\\d]"), "").lastOrNull()
                 if (digit != null) {
-                    setDigit(2, digit)
-                    scope.launch {
-                        delay(250)
-                        onComplete()
+                    val updated = setDigit(2, digit)
+                    if (isGpaComplete(updated)) {
+                        autoCompleteJob = scope.launch {
+                            delay(250)
+                            currentOnComplete(true)
+                        }
                     }
                 } else {
                     clearDigit(2)
@@ -1616,9 +1732,15 @@ fun GpaInputBoxes(
                 }
             },
             onImeAction = {
-                onComplete()
+                autoCompleteJob?.cancel()
+                autoCompleteJob = null
+                currentOnComplete(false)
             },
-            onBackspace = { pendingFocus = 1 }
+            onBackspace = {
+                autoCompleteJob?.cancel()
+                autoCompleteJob = null
+                pendingFocus = 1
+            }
         )
     }
 }

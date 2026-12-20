@@ -26,6 +26,9 @@ interface ResultDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertEntry(entry: Entry)
 
+    @Query("SELECT * FROM entry WHERE section = :section AND roll = :roll LIMIT 1")
+    suspend fun getEntry(section: String, roll: Int): Entry?
+
     @Query("SELECT * FROM entry WHERE syncState = :syncState")
     suspend fun getEntriesBySyncState(syncState: SyncState): List<Entry>
 }
