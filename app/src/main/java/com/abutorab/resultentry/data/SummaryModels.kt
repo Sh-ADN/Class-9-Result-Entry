@@ -25,12 +25,13 @@ data class SummaryStudent(
 
 data class SummaryCounts(
     val meritCount: Int,
-    val tier1Count: Int,
-    val tier2Count: Int,
-    val tier3Count: Int,
+    val tier1Count: Int = 0,
+    val tier2Count: Int = 0,
+    val tier3Count: Int = 0,
     val notPassedCount: Int,
     val passCount: Int,
-    val totalStudents: Int
+    val totalStudents: Int,
+    val specialCount: Int = tier1Count + tier2Count + tier3Count
 )
 
 data class SummaryResponse(

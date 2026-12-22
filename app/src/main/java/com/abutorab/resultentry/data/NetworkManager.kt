@@ -222,22 +222,14 @@ open class NetworkManager {
                             totalMarks = item.getInt("totalMarks"),
                             failedCount = item.getInt("failedCount"),
                             gpa = item.optDoubleOrNull("gpa"),
-                            category = item.getString("category"),
+                            category = normalizeSummaryCategory(item.getString("category")),
                             newRoll = item.optIntOrNull("newRoll"),
                             group = group
                         )
                     )
                 }
                 val countsObj = jsonObj.getJSONObject("counts")
-                val counts = SummaryCounts(
-                    meritCount = countsObj.getInt("meritCount"),
-                    tier1Count = countsObj.getInt("tier1Count"),
-                    tier2Count = countsObj.getInt("tier2Count"),
-                    tier3Count = countsObj.getInt("tier3Count"),
-                    notPassedCount = countsObj.getInt("notPassedCount"),
-                    passCount = countsObj.getInt("passCount"),
-                    totalStudents = countsObj.getInt("totalStudents")
-                )
+                val counts = parseSummaryCounts(countsObj)
                 SummaryResponse(students, counts)
             } else {
                 throw Exception("Failed to fetch summary: ${connection.responseCode}")
@@ -245,6 +237,32 @@ open class NetworkManager {
         } finally {
             connection.disconnect()
         }
+    }
+
+    private fun normalizeSummaryCategory(raw: String): String = when (raw) {
+        CATEGORY_1ST_CONSIDERATION, CATEGORY_2ND_CONSIDERATION -> CATEGORY_SPECIAL_CONSIDERATION
+        else -> raw
+    }
+
+    private fun parseSummaryCounts(obj: JSONObject): SummaryCounts {
+        val tier1 = obj.optInt("tier1Count", 0)
+        val tier2 = obj.optInt("tier2Count", 0)
+        val tier3 = obj.optInt("tier3Count", 0)
+        val special = if (obj.has("specialCount") && !obj.isNull("specialCount")) {
+            obj.optInt("specialCount", tier1 + tier2 + tier3)
+        } else {
+            tier1 + tier2 + tier3
+        }
+        return SummaryCounts(
+            meritCount = obj.optInt("meritCount", 0),
+            tier1Count = tier1,
+            tier2Count = tier2,
+            tier3Count = tier3,
+            notPassedCount = obj.optInt("notPassedCount", 0),
+            passCount = obj.optInt("passCount", 0),
+            totalStudents = obj.optInt("totalStudents", 0),
+            specialCount = special
+        )
     }
 
     suspend fun compileResults(): SummaryCounts = withContext(Dispatchers.IO) {
@@ -268,15 +286,7 @@ open class NetworkManager {
                 if (jsonObj.has("error")) {
                     throw Exception(jsonObj.getString("error"))
                 }
-                SummaryCounts(
-                    meritCount = jsonObj.getInt("meritCount"),
-                    tier1Count = jsonObj.getInt("tier1Count"),
-                    tier2Count = jsonObj.getInt("tier2Count"),
-                    tier3Count = jsonObj.getInt("tier3Count"),
-                    notPassedCount = jsonObj.getInt("notPassedCount"),
-                    passCount = jsonObj.getInt("passCount"),
-                    totalStudents = jsonObj.getInt("totalStudents")
-                )
+                parseSummaryCounts(jsonObj)
             } else {
                 throw Exception("Failed to compile results: ${connection.responseCode}")
             }

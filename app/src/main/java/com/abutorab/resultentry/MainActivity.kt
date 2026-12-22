@@ -268,8 +268,6 @@ fun Int.toBengaliDigits(): String {
 
 enum class ConsiderationCategory {
     MERIT,
-    FIRST,
-    SECOND,
     SPECIAL
 }
 
@@ -353,10 +351,8 @@ fun RosterScreen(
     val notStartedCount = remember(sectionResults) { sectionResults.count { it.entry == null } }
     
     val meritCount = remember(sectionResults) { sectionResults.count { it.entry != null && it.entry.failedCount == 0 } }
-    val firstCount = remember(sectionResults) { sectionResults.count { it.entry != null && it.entry.failedCount == 1 } }
-    val secondCount = remember(sectionResults) { sectionResults.count { it.entry != null && it.entry.failedCount == 2 } }
-    val specialCount = remember(sectionResults) { sectionResults.count { it.entry != null && it.entry.failedCount >= 3 } }
-    
+    val specialCount = remember(sectionResults) { sectionResults.count { it.entry != null && it.entry.failedCount > 0 } }
+
     var showOnlyNotStarted by remember { mutableStateOf(false) }
     var selectedCategory by remember { mutableStateOf<ConsiderationCategory?>(null) }
     var focusedStudentRoll by remember { mutableStateOf<Int?>(null) }
@@ -368,34 +364,46 @@ fun RosterScreen(
         focusedStudentRoll = null
     }
 
-    val rankMap = remember(sectionResults) {
-        val enteredStudents = sectionResults
-            .filter { it.entry != null }
-            .sortedWith(
-                compareByDescending<StudentResult> { it.entry?.totalMarks ?: 0 }
-                    .thenBy { it.roster.roll }
-            )
-        enteredStudents.mapIndexed { index, student ->
+    val meritComparator = remember {
+        compareByDescending<StudentResult> { it.entry?.gpa ?: 0.0 }
+            .thenByDescending { it.entry?.totalMarks ?: 0 }
+            .thenBy { it.roster.roll }
+    }
+    val specialComparator = remember {
+        compareBy<StudentResult> {
+            val fc = it.entry?.failedCount ?: Int.MAX_VALUE
+            if (fc >= 4) 4 else fc
+        }
+            .thenByDescending { it.entry?.totalMarks ?: 0 }
+            .thenBy { it.entry?.failedCount ?: Int.MAX_VALUE }
+            .thenBy { it.roster.roll }
+    }
+
+    val rankMap = remember(sectionResults, selectedCategory) {
+        val rankedStudents = when (selectedCategory) {
+            ConsiderationCategory.MERIT -> sectionResults
+                .filter { it.entry != null && it.entry.failedCount == 0 }
+                .sortedWith(meritComparator)
+            ConsiderationCategory.SPECIAL -> sectionResults
+                .filter { it.entry != null && it.entry.failedCount > 0 }
+                .sortedWith(specialComparator)
+            null -> emptyList()
+        }
+        rankedStudents.mapIndexed { index, student ->
             student.roster.roll to (index + 1)
         }.toMap()
     }
 
     val displayResults = remember(results, showOnlyNotStarted, selectedCategory) {
-        val filtered = when {
+        when {
             showOnlyNotStarted -> results.filter { it.entry == null }
-            selectedCategory == ConsiderationCategory.MERIT -> results.filter { it.entry != null && it.entry.failedCount == 0 }
-            selectedCategory == ConsiderationCategory.FIRST -> results.filter { it.entry != null && it.entry.failedCount == 1 }
-            selectedCategory == ConsiderationCategory.SECOND -> results.filter { it.entry != null && it.entry.failedCount == 2 }
-            selectedCategory == ConsiderationCategory.SPECIAL -> results.filter { it.entry != null && it.entry.failedCount >= 3 }
+            selectedCategory == ConsiderationCategory.MERIT -> results
+                .filter { it.entry != null && it.entry.failedCount == 0 }
+                .sortedWith(meritComparator)
+            selectedCategory == ConsiderationCategory.SPECIAL -> results
+                .filter { it.entry != null && it.entry.failedCount > 0 }
+                .sortedWith(specialComparator)
             else -> results
-        }
-        if (selectedCategory != null) {
-            filtered.sortedWith(
-                compareByDescending<StudentResult> { it.entry?.totalMarks ?: 0 }
-                    .thenBy { it.roster.roll }
-            )
-        } else {
-            filtered
         }
     }
 
@@ -728,13 +736,13 @@ fun RosterScreen(
 
                     Spacer(modifier = Modifier.height(3.dp))
 
-                    // Row 2: Fixed Live Consideration Category Summary Bar (মেধা, ১ম, ২য়, বিশেষ)
+                    // Row 2: Fixed Live Consideration Category Summary Bar (মেধা, বিশেষ)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         CategoryCounterBadge(
-                            title = "মেধা",
+                            title = "মেধাতালিকা",
                             count = meritCount,
                             isSelected = selectedCategory == ConsiderationCategory.MERIT,
                             containerColor = if (isDark) Color(0xFF1B3822) else Color(0xFFE8F5E9),
@@ -748,40 +756,12 @@ fun RosterScreen(
                             }
                         )
                         CategoryCounterBadge(
-                            title = "১ম",
-                            count = firstCount,
-                            isSelected = selectedCategory == ConsiderationCategory.FIRST,
-                            containerColor = if (isDark) Color(0xFF102A43) else Color(0xFFE1F5FE),
-                            contentColor = if (isDark) Color(0xFF90CAF9) else Color(0xFF0277BD),
-                            selectedContainerColor = Color(0xFF0288D1),
-                            selectedContentColor = Color.White,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                selectedCategory = if (selectedCategory == ConsiderationCategory.FIRST) null else ConsiderationCategory.FIRST
-                                if (selectedCategory != null) showOnlyNotStarted = false
-                            }
-                        )
-                        CategoryCounterBadge(
-                            title = "২য়",
-                            count = secondCount,
-                            isSelected = selectedCategory == ConsiderationCategory.SECOND,
-                            containerColor = if (isDark) Color(0xFF382D16) else Color(0xFFFFF8E1),
-                            contentColor = if (isDark) Color(0xFFFFCC80) else Color(0xFFE65100),
-                            selectedContainerColor = Color(0xFFF57C00),
-                            selectedContentColor = Color.White,
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                selectedCategory = if (selectedCategory == ConsiderationCategory.SECOND) null else ConsiderationCategory.SECOND
-                                if (selectedCategory != null) showOnlyNotStarted = false
-                            }
-                        )
-                        CategoryCounterBadge(
-                            title = "বিশেষ",
+                            title = "বিশেষ বিবেচনা",
                             count = specialCount,
                             isSelected = selectedCategory == ConsiderationCategory.SPECIAL,
-                            containerColor = if (isDark) Color(0xFF3B1629) else Color(0xFFFCE4EC),
-                            contentColor = if (isDark) Color(0xFFF48FB1) else Color(0xFF880E4F),
-                            selectedContainerColor = Color(0xFFC2185B),
+                            containerColor = if (isDark) Color(0xFF2E163B) else Color(0xFFF3E5F5),
+                            contentColor = if (isDark) Color(0xFFCE93D8) else Color(0xFF6A1B9A),
+                            selectedContainerColor = Color(0xFF7B1FA2),
                             selectedContentColor = Color.White,
                             modifier = Modifier.weight(1f),
                             onClick = {
@@ -872,16 +852,15 @@ fun RosterScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 val catTitle = when (selectedCategory) {
-                                    ConsiderationCategory.MERIT -> "মেধাতালিকা (০ ফেল)"
-                                    ConsiderationCategory.FIRST -> "১ম বিবেচনা (১ ফেল)"
-                                    ConsiderationCategory.SECOND -> "২য় বিবেচনা (২ ফেল)"
-                                    ConsiderationCategory.SPECIAL -> "বিশেষ বিবেচনা (৩+ ফেল)"
+                                    ConsiderationCategory.MERIT -> "মেধাতালিকা (০ ফেল) • জিপিএ/নম্বর অনুসারে সাজানো (Rank #)"
+                                    ConsiderationCategory.SPECIAL -> "বিশেষ বিবেচনা (১+ ফেল) • ১F→২F→৩F→৪+F ও নম্বর অনুসারে (Rank #)"
                                     null -> ""
                                 }
                                 Text(
-                                    text = "$catTitle • নম্বর অনুসারে সাজানো (Rank #)",
+                                    text = catTitle,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text(
                                     text = "✕ রিসেট",

@@ -69,8 +69,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.abutorab.resultentry.data.CATEGORY_1ST_CONSIDERATION
-import com.abutorab.resultentry.data.CATEGORY_2ND_CONSIDERATION
 import com.abutorab.resultentry.data.CATEGORY_MERIT
 import com.abutorab.resultentry.data.CATEGORY_NOT_PASSED
 import com.abutorab.resultentry.data.CATEGORY_SPECIAL_CONSIDERATION
@@ -88,23 +86,11 @@ private data class CategoryColors(
 @Composable
 private fun categoryColors(category: String): CategoryColors {
     val isDark = isSystemInDarkTheme()
-    return when (category) {
+    return when (canonicalCategory(category)) {
         CATEGORY_MERIT -> if (isDark) {
             CategoryColors(Color(0xFF163622), Color(0xFF81C784))
         } else {
             CategoryColors(Color(0xFFE8F5E9), Color(0xFF1B5E20))
-        }
-
-        CATEGORY_1ST_CONSIDERATION -> if (isDark) {
-            CategoryColors(Color(0xFF102A43), Color(0xFF90CAF9))
-        } else {
-            CategoryColors(Color(0xFFE3F2FD), Color(0xFF0D47A1))
-        }
-
-        CATEGORY_2ND_CONSIDERATION -> if (isDark) {
-            CategoryColors(Color(0xFF3B2B10), Color(0xFFFFCC80))
-        } else {
-            CategoryColors(Color(0xFFFFF8E1), Color(0xFFE65100))
         }
 
         CATEGORY_SPECIAL_CONSIDERATION -> if (isDark) {
@@ -135,6 +121,33 @@ internal fun groupAccentColor(group: String): Color {
         GROUP_HUMANITIES -> if (isDark) Color(0xFFFBBF24) else Color(0xFFB45309)
         GROUP_UNASSIGNED -> MaterialTheme.colorScheme.error
         else -> MaterialTheme.colorScheme.tertiary
+    }
+}
+
+@Composable
+private fun groupRollTagColors(group: String): CategoryColors {
+    val isDark = isSystemInDarkTheme()
+    return when (canonicalGroup(group)) {
+        GROUP_SCIENCE -> CategoryColors(
+            container = MaterialTheme.colorScheme.primary,
+            content = MaterialTheme.colorScheme.onPrimary
+        )
+
+        GROUP_BUSINESS -> CategoryColors(
+            container = MaterialTheme.colorScheme.secondary,
+            content = MaterialTheme.colorScheme.onSecondary
+        )
+
+        GROUP_HUMANITIES -> if (isDark) {
+            CategoryColors(Color(0xFFFBBF24), Color(0xFF1F1600))
+        } else {
+            CategoryColors(Color(0xFFB45309), Color.White)
+        }
+
+        else -> CategoryColors(
+            container = groupAccentColor(group),
+            content = MaterialTheme.colorScheme.onPrimary
+        )
     }
 }
 
@@ -439,7 +452,7 @@ private fun GroupSummaryCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SummaryCountCell(
                     label = "মেধা",
@@ -449,26 +462,6 @@ private fun GroupSummaryCard(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         onApplyFilter(summary.group, PassStatusFilter.ALL, ListCategoryFilter.MERIT)
-                    }
-                )
-                SummaryCountCell(
-                    label = "১ম",
-                    count = summary.firstCount,
-                    colors = categoryColors(CATEGORY_1ST_CONSIDERATION),
-                    isSelected = isThisGroup && currentFilter.selectedListCategory == ListCategoryFilter.FIRST_CONSIDERATION,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onApplyFilter(summary.group, PassStatusFilter.ALL, ListCategoryFilter.FIRST_CONSIDERATION)
-                    }
-                )
-                SummaryCountCell(
-                    label = "২য়",
-                    count = summary.secondCount,
-                    colors = categoryColors(CATEGORY_2ND_CONSIDERATION),
-                    isSelected = isThisGroup && currentFilter.selectedListCategory == ListCategoryFilter.SECOND_CONSIDERATION,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onApplyFilter(summary.group, PassStatusFilter.ALL, ListCategoryFilter.SECOND_CONSIDERATION)
                     }
                 )
                 SummaryCountCell(
@@ -603,7 +596,7 @@ fun CombinedFilterPanel(
                         Box(modifier = Modifier.weight(1f)) {
                             if (filter.searchQuery.isEmpty()) {
                                 Text(
-                                    text = "নাম, পুরাতন রোল বা নতুন রোল খুঁজুন...",
+                                    text = "নাম, পুরাতন রোল বা S-১/C-১/A-১ খুঁজুন...",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                                     maxLines = 1,
@@ -836,10 +829,13 @@ fun GroupStickyHeader(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun StudentSummaryRow(student: SummaryStudent) {
+fun StudentSummaryRow(
+    student: SummaryStudent,
+    groupRollTag: String? = null
+) {
     val colors = categoryColors(student.category)
     val categoryText = categoryLabel(student.category)
-    val isMerit = student.category == CATEGORY_MERIT && student.newRoll != null
+    val tagColors = groupRollTagColors(student.group)
 
     Card(
         modifier = Modifier
@@ -867,15 +863,16 @@ fun StudentSummaryRow(student: SummaryStudent) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (isMerit) {
+                    if (groupRollTag != null) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primary
+                            color = tagColors.container,
+                            modifier = Modifier.testTag("student_roll_tag_${student.section}_${student.oldRoll}")
                         ) {
                             Text(
-                                text = "নতুন রোল ${student.newRoll!!.toBengali()}",
+                                text = groupRollTag,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onPrimary,
+                                color = tagColors.content,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }

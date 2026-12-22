@@ -38,7 +38,7 @@ data class CombinedResultUiState(
     val filter: CombinedFilterState = CombinedFilterState(),
     val isSummaryExpanded: Boolean = true,
     val groupSummaries: List<GroupSummary> = STANDARD_GROUPS.map {
-        GroupSummary(it, 0, 0, 0, 0, 0, 0)
+        GroupSummary(it, 0, 0, 0, 0)
     },
     val availableGroups: List<String> = STANDARD_GROUPS,
     val unassignedGroupCount: Int = 0,
@@ -47,6 +47,7 @@ data class CombinedResultUiState(
     val totalFailed: Int = 0,
     val groupedStudents: List<StudentGroupSection> = emptyList(),
     val orderedFilteredStudents: List<SummaryStudent> = emptyList(),
+    val groupRollTags: Map<String, String> = emptyMap(),
     val errorDialog: ErrorDialogState? = null,
     val docWarningDialog: DocWarningDialogState? = null,
     val snackbarMessage: String? = null
@@ -95,7 +96,8 @@ class CombinedResultViewModel(private val networkManager: NetworkManager) : View
         } else {
             filter
         }
-        val filtered = filterStudents(students, effectiveFilter)
+        val groupRollTags = computeGroupRollTags(students)
+        val filtered = filterStudents(students, effectiveFilter, groupRollTags)
         val grouped = groupAndSortStudents(filtered)
         val orderedFiltered = grouped.flatMap { it.students }
 
@@ -116,6 +118,7 @@ class CombinedResultViewModel(private val networkManager: NetworkManager) : View
             totalFailed = students.count { isFailCategory(it.category) },
             groupedStudents = grouped,
             orderedFilteredStudents = orderedFiltered,
+            groupRollTags = groupRollTags,
             errorDialog = dialogs.errorDialog,
             docWarningDialog = dialogs.docWarningDialog,
             snackbarMessage = dialogs.snackbarMessage
@@ -265,7 +268,10 @@ class CombinedResultViewModel(private val networkManager: NetworkManager) : View
         _isSummaryExpanded.update { !it }
     }
 
-    fun buildCurrentCsv(): String = buildFilteredCsv(uiState.value.orderedFilteredStudents)
+    fun buildCurrentCsv(): String = buildFilteredCsv(
+        students = uiState.value.orderedFilteredStudents,
+        groupRollTags = uiState.value.groupRollTags
+    )
 
     fun dismissErrorDialog() {
         _dialogs.update { it.copy(errorDialog = null) }

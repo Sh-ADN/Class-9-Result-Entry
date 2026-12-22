@@ -217,7 +217,10 @@ fun CombinedResultScreen(
                                         "${section.group}_${student.section}_${student.oldRoll}_$idx"
                                     }
                                 ) { _, student ->
-                                    StudentSummaryRow(student = student)
+                                    StudentSummaryRow(
+                                        student = student,
+                                        groupRollTag = uiState.groupRollTags[studentKey(student)]
+                                    )
                                 }
                             }
                         }

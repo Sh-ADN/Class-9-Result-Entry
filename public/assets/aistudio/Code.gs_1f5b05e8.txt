@@ -1,0 +1,669 @@
+// ====== CONFIG ======
+function getConfig_() {
+  const sheet = SpreadsheetApp.getActive().getSheetByName('Config');
+  const data = sheet.getDataRange().getValues();
+  const config = {};
+  for (let i = 1; i < data.length; i++) {
+    if (data[i][0]) config[data[i][0]] = data[i][1];
+  }
+  return config;
+}
+
+function setConfigValue_(key, value) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName('Config');
+  const data = sheet.getDataRange().getValues();
+  for (let i = 1; i < data.length; i++) {
+    if (data[i][0] === key) {
+      sheet.getRange(i + 1, 2).setValue(value);
+      return;
+    }
+  }
+  sheet.appendRow([key, value]);
+}
+
+function parseOptionalNumber_(v) {
+  if (v === '' || v === null || v === undefined) return null;
+  if (typeof v === 'string' && v.trim() === '') return null;
+  const n = Number(v);
+  return isNaN(n) ? null : n;
+}
+
+// ====== BENGALI DIGIT FORMATTING ======
+function bn_(value) {
+  const digits = ['০','১','২','৩','৪','৫','৬','৭','৮','৯'];
+  return String(value).replace(/[0-9]/g, function (d) { return digits[d]; });
+}
+
+function pad2_(n) {
+  const s = (n < 10 ? '0' : '') + n;
+  return bn_(s);
+}
+
+// ====== GROUPS (বিজ্ঞান → ব্যবসায় শিক্ষা → মানবিক) ======
+const GROUP_ORDER_ = ['বিজ্ঞান', 'ব্যবসায় শিক্ষা', 'মানবিক'];
+const GROUP_NONE_ = 'গ্রুপ অনির্ধারিত';
+
+function normalizeGroup_(raw) {
+  const s = String(raw === null || raw === undefined ? '' : raw).trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!s) return null;
+  if (s.indexOf('বিজ্ঞ') === 0 || s.indexOf('sci') === 0 || s === 's') return GROUP_ORDER_[0];
+  if (s.indexOf('ব্যবসা') === 0 || s.indexOf('bus') === 0 || s.indexOf('com') === 0 || s === 'b' || s === 'c') return GROUP_ORDER_[1];
+  if (s.indexOf('মানবিক') === 0 || s.indexOf('hum') === 0 || s.indexOf('art') === 0 || s === 'h' || s === 'a') return GROUP_ORDER_[2];
+  return null;
+}
+
+// ====== ROSTER ======
+function getRoster_(section) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName('Roster');
+  const data = sheet.getDataRange().getValues();
+  const roster = [];
+  for (let i = 1; i < data.length; i++) {
+    const roll = data[i][0], name = data[i][1], sec = data[i][2];
+    if (roll === '' || roll === null) continue;
+    if (String(sec).trim().toUpperCase() === section.toUpperCase()) {
+            roster.push({ roll: roll, name: name, group: normalizeGroup_(data[i][3]) || '' });
+    }
+  }
+  return roster;
+}
+
+function getRosterInfo_() {
+  const sheet = SpreadsheetApp.getActive().getSheetByName('Roster');
+  const data = sheet.getDataRange().getValues();
+  const map = {};
+  for (let i = 1; i < data.length; i++) {
+    const roll = data[i][0], name = data[i][1], sec = data[i][2], grp = data[i][3];
+    if (roll === '' || roll === null) continue;
+    map[String(sec).trim().toUpperCase() + '_' + roll] = { name: name, group: grp };
+  }
+  return map;
+}
+
+// ====== SECTION ENTRIES ======
+function getSectionSheet_(section) {
+  const name = 'Section_' + section.toUpperCase();
+  const sheet = SpreadsheetApp.getActive().getSheetByName(name);
+  if (!sheet) throw new Error('Unknown section: ' + section);
+  return sheet;
+}
+
+function getEntries_(section) {
+  const sheet = getSectionSheet_(section);
+  const data = sheet.getDataRange().getValues();
+  const entries = [];
+  for (let i = 1; i < data.length; i++) {
+    const roll = data[i][0];
+    if (roll === '' || roll === null) continue;
+    entries.push({
+      roll: roll,
+      totalMarks: data[i][1],
+      failedCount: data[i][2],
+      gpa: data[i][3],
+      timestamp: data[i][4]
+    });
+  }
+  return entries;
+}
+
+function saveEntry_(section, roll, totalMarks, failedCount, gpa) {
+  failedCount = Number(failedCount);
+  if (failedCount === 0 && (gpa === '' || gpa === null || gpa === undefined)) {
+    throw new Error('GPA is required when Failed Subject Count is 0');
+  }
+  const sheet = getSectionSheet_(section);
+  const data = sheet.getDataRange().getValues();
+  let rowIndex = -1;
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][0]) === String(roll)) { rowIndex = i + 1; break; }
+  }
+  const gpaValue = failedCount === 0 ? Number(gpa) : '';
+  const row = [roll, Number(totalMarks), failedCount, gpaValue, new Date()];
+  if (rowIndex === -1) {
+    sheet.appendRow(row);
+  } else {
+    sheet.getRange(rowIndex, 1, 1, 5).setValues([row]);
+  }
+  return { success: true };
+}
+
+// ====== SHARED: combine + categorize, GROUP BY GROUP ======
+function computeCategorizedResults_() {
+  const config = getConfig_();
+  const tier1Max = Number(config.Tier1Max) || 1;
+  const tier2Max = Number(config.Tier2Max) || 2;
+  const minPassMarks = parseOptionalNumber_(config.MinPassMarks);
+  const maxFailed = parseOptionalNumber_(config.MaxFailedSubjects); // blank / "No limit" => no limit
+  const specialRankMode = config.SpecialConsiderationRankMode || 'MARKS_ONLY';
+  const labelA = config.SectionALabel || 'A';
+  const labelB = config.SectionBLabel || 'B';
+  const roster = getRosterInfo_();
+
+  const combined = [];
+  ['A', 'B'].forEach(function (section) {
+    getEntries_(section).forEach(function (e) {
+      const info = roster[section + '_' + e.roll] || {};
+      combined.push({
+        oldRoll: e.roll,
+        section: section,
+        sectionLabel: section === 'A' ? labelA : labelB,
+        name: info.name || '(নাম পাওয়া যায়নি)',
+        group: normalizeGroup_(info.group),
+        totalMarks: Number(e.totalMarks) || 0,
+        failedCount: Number(e.failedCount) || 0,
+        gpa: (e.gpa === '' || e.gpa === null || e.gpa === undefined) ? null : Number(e.gpa)
+      });
+    });
+  });
+
+  // Students who do not pass (too few marks, or too many failed subjects) appear in no list.
+  const eligible = [];
+  const notPassed = [];
+  combined.forEach(function (s) {
+    const lowMarks = minPassMarks !== null && s.totalMarks < minPassMarks;
+    const tooManyFails = maxFailed !== null && s.failedCount > maxFailed;
+    if (lowMarks || tooManyFails) {
+      s.category = 'NOT_PASSED';
+      notPassed.push(s);
+    } else {
+      eligible.push(s);
+    }
+  });
+  notPassed.sort(function (a, b) { return Number(a.oldRoll) - Number(b.oldRoll); });
+
+  const unassigned = eligible.filter(function (s) { return !s.group; });
+  const groupNames = GROUP_ORDER_.slice();
+  if (unassigned.length > 0) groupNames.push(GROUP_NONE_);
+
+  const groups = groupNames.map(function (name) {
+    const members = eligible.filter(function (s) { return (s.group || GROUP_NONE_) === name; });
+    const merit = members.filter(function (s) { return s.failedCount === 0; });
+    const failers = members.filter(function (s) { return s.failedCount > 0; });
+
+    merit.sort(function (a, b) {
+      const ga = a.gpa === null ? 0 : a.gpa;
+      const gb = b.gpa === null ? 0 : b.gpa;
+      if (gb !== ga) return gb - ga;
+      return b.totalMarks - a.totalMarks;
+    });
+    merit.forEach(function (s, idx) { s.newRoll = idx + 1; s.category = 'MERIT'; });
+
+    const tier1 = failers.filter(function (s) { return s.failedCount <= tier1Max; });
+    const tier2 = failers.filter(function (s) { return s.failedCount > tier1Max && s.failedCount <= tier2Max; });
+    const tier3 = failers.filter(function (s) { return s.failedCount > tier2Max; });
+
+    tier1.sort(function (a, b) { return b.totalMarks - a.totalMarks; });
+    tier2.sort(function (a, b) { return b.totalMarks - a.totalMarks; });
+    if (specialRankMode === 'FAILED_COUNT_THEN_MARKS') {
+      tier3.sort(function (a, b) {
+        if (a.failedCount !== b.failedCount) return a.failedCount - b.failedCount;
+        return b.totalMarks - a.totalMarks;
+      });
+    } else {
+      tier3.sort(function (a, b) { return b.totalMarks - a.totalMarks; });
+    }
+    tier1.forEach(function (s) { s.category = '1ST_CONSIDERATION'; });
+    tier2.forEach(function (s) { s.category = '2ND_CONSIDERATION'; });
+    tier3.forEach(function (s) { s.category = 'SPECIAL_CONSIDERATION'; });
+
+    return { name: name, merit: merit, tier1: tier1, tier2: tier2, tier3: tier3 };
+  });
+
+  function flat(key) {
+    return [].concat.apply([], groups.map(function (g) { return g[key]; }));
+  }
+  return {
+    groups: groups,
+    meritGroup: flat('merit'),
+    tier1: flat('tier1'),
+    tier2: flat('tier2'),
+    tier3: flat('tier3'),
+    notPassed: notPassed,
+    combined: combined,
+    unassigned: unassigned
+  };
+}
+
+function rollSectionLabel_(s) {
+  return pad2_(Number(s.oldRoll)) + s.sectionLabel;
+}
+
+function countsOf_(r) {
+  return {
+    meritCount: r.meritGroup.length,
+    tier1Count: r.tier1.length,
+    tier2Count: r.tier2.length,
+    tier3Count: r.tier3.length,
+    notPassedCount: r.notPassed.length,
+    passCount: r.meritGroup.length + r.tier1.length + r.tier2.length + r.tier3.length,
+    totalStudents: r.combined.length
+  };
+}
+
+// ====== TEXT BUILDERS (pure) ======
+function listText_(arr) {
+  if (arr.length === 0) return 'কেউ নেই = ০ জন';
+  return arr.map(rollSectionLabel_).join(', ') + ' = ' + bn_(arr.length) + ' জন';
+}
+
+function meritRestText_(merit) {
+  if (merit.length === 0) return 'কেউ নেই = ০ জন';
+  const total = bn_(merit.length) + ' জন';
+  const rest = merit.slice(3);
+  if (rest.length === 0) return '= ' + total;
+  return rest.map(function (s) {
+    return rollSectionLabel_(s) + '-' + bn_(s.gpa.toFixed(2));
+  }).join(', ') + ' = ' + total;
+}
+
+function buildResultModel_(r) {
+  return r.groups.map(function (g) {
+    return {
+      name: g.name,
+      top: g.merit.slice(0, 3).map(function (s) {
+        return [pad2_(s.newRoll), s.name, bn_(s.gpa.toFixed(2)), pad2_(Number(s.oldRoll)) + '- ' + s.sectionLabel];
+      }),
+      meritText: meritRestText_(g.merit),
+      tiers: [
+        { label: '১ম বিবেচনায়:', text: listText_(g.tier1) },
+        { label: '২য় বিবেচনায়:', text: listText_(g.tier2) },
+        { label: 'বিশেষ বিবেচনায়:', text: listText_(g.tier3) }
+      ]
+    };
+  });
+}
+
+// ====== COMPILE (writes Master_Summary — internal reference copy, per group) ======
+function compileResults() {
+  const r = computeCategorizedResults_();
+  const model = buildResultModel_(r);
+  const out = SpreadsheetApp.getActive().getSheetByName('Master_Summary');
+  out.clear();
+  let row = 1;
+  model.forEach(function (g) {
+    out.getRange(row, 1).setValue(g.name).setFontWeight('bold'); row++;
+    // FIX 1: setValues needs a list of rows ([[...]]), not 4 separate strings
+    out.getRange(row, 1, 1, 4).setValues([['বর্তমান রোল', 'নাম', 'প্রাপ্ত জিপিএ', 'পূর্ব রোল ও শাখা']]); row++;
+    g.top.forEach(function (t) {
+      out.getRange(row, 1, 1, 4).setValues([t]); row++;
+    });
+    // FIX 2: plain-text format so a leading "=" (e.g. "= ২ জন") is not read as a formula (#ERROR!)
+    out.getRange(row, 1).setNumberFormat('@').setValue(g.meritText); row++;
+    g.tiers.forEach(function (t) {
+      out.getRange(row, 1).setValue(t.label); row++;
+      out.getRange(row, 1).setValue(t.text); row++;
+    });
+    row++;
+  });
+  out.getRange(row, 1).setValue('অনুত্তীর্ণ / তালিকার বাইরে (' + r.notPassed.length + ' জন)'); row++;
+  out.getRange(row, 1).setValue(r.notPassed.map(rollSectionLabel_).join(', ') || 'কেউ নেই');
+  return countsOf_(r);
+}
+
+// ====== JSON SUMMARY (used by the app's in-app table view) ======
+function getCombinedResults() {
+  const r = computeCategorizedResults_();
+  const all = [].concat(r.meritGroup, r.tier1, r.tier2, r.tier3, r.notPassed);
+  const students = all.map(function (s) {
+    return {
+      oldRoll: s.oldRoll, section: s.section, name: s.name,
+      totalMarks: s.totalMarks, failedCount: s.failedCount, gpa: s.gpa,
+      category: s.category, newRoll: s.newRoll || null,
+      group: s.group || GROUP_NONE_
+    };
+  });
+  return { students: students, counts: countsOf_(r) };
+}
+
+// ====== RESULT SHEET (.docx) — pure builders, no Apps Script services ======
+const PAGE_H_PT_ = 841.9;
+const TABLE_W_TW_ = 10206;
+const COL_TW_ = [1531, 4389, 2041, 2245];
+const CELL_MAR_LR_TW_ = 110;
+const FONT_XML_ = '<w:rFonts w:ascii="Nirmala UI" w:cs="Nirmala UI" w:eastAsia="Nirmala UI" w:hAnsi="Nirmala UI"/>';
+const FIT_SAFETY_PT_ = 10;
+const FOOTER_PT_ = 51;       // 3 footer lines at 12pt (exact 15pt) + spacing
+const FOOTER_DIST_PT_ = 20;
+
+function lineHeightPt_(sizePt) {
+  return Math.round(sizePt * 1.25 * 2) / 2;
+}
+
+// Width model for Nirmala UI, in em (deliberately a little wider than the real font)
+function charWidthEm_(ch) {
+  const c = ch.charCodeAt(0);
+  if (c === 0x20) return 0.28;
+  if (ch === ',' || ch === '.' || ch === ':') return 0.26;
+  if (ch === '-') return 0.34;
+  if (ch === '=') return 0.58;
+  if (c >= 0x09E6 && c <= 0x09EF) return 0.56;                       // Bengali digits
+  if (c === 0x0981 || c === 0x09BC || c === 0x09CD || (c >= 0x09C1 && c <= 0x09C4)) return 0; // combining
+  if ((c >= 0x09BE && c <= 0x09C0) || c === 0x09C7 || c === 0x09C8 || c === 0x09CB || c === 0x09CC) return 0.30; // vowel signs
+  if (c >= 0x0980 && c <= 0x09FF) return 0.62;                       // Bengali letters
+  return 0.55;
+}
+
+function textWidthPt_(text, sizePt) {
+  let em = 0;
+  for (let i = 0; i < text.length; i++) em += charWidthEm_(text.charAt(i));
+  return em * sizePt * 1.05;   // 5% safety
+}
+
+function wrapLines_(text, sizePt, widthPt) {
+  const tokens = String(text).split(' ').filter(function (t) { return t.length > 0; });
+  const spaceW = textWidthPt_(' ', sizePt);
+  let lines = 1, cur = 0;
+  tokens.forEach(function (t) {
+    const w = textWidthPt_(t, sizePt);
+    if (cur === 0) cur = w;
+    else if (cur + spaceW + w <= widthPt) cur += spaceW + w;
+    else { lines++; cur = w; }
+  });
+  return lines;
+}
+
+function cellInnerPt_(widthTw) {
+  return (widthTw - 2 * CELL_MAR_LR_TW_) / 20;
+}
+
+function headPt_() {
+  return 15 + 15 + lineHeightPt_(18) + 15 + 6;   // date line, exam, title, class + spacing
+}
+
+function estimateHeightPt_(model, S) {
+  const L = lineHeightPt_(S);
+  const pad = 2.5;   // cell margins (1pt + 1pt) + 0.5pt border
+  const fullW = cellInnerPt_(TABLE_W_TW_);
+  const headers = ['বর্তমান রোল', 'নাম', 'প্রাপ্ত জি.পি.এ', 'পূর্ব রোল ও শাখা'];
+  function rowLines(cells) {
+    let m = 1;
+    cells.forEach(function (c, i) { m = Math.max(m, wrapLines_(c, S, cellInnerPt_(COL_TW_[i]))); });
+    return m;
+  }
+  let h = headPt_();
+  h += rowLines(headers) * L + pad;
+  model.forEach(function (g) {
+    h += L + pad;                                              // group band
+    g.top.forEach(function (t) { h += rowLines(t) * L + pad; });
+    let cell = pad;
+    cell += wrapLines_(g.meritText, S, fullW) * L + 1.5 + 2;
+    g.tiers.forEach(function (t) {
+      cell += L + 2.5;
+      cell += wrapLines_(t.text, S, fullW) * L + 2;
+    });
+    h += cell;
+  });
+  return h + 1;   // trailing paragraph
+}
+
+function xmlEsc_(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+function tw_(pt) { return Math.round(pt * 20); }
+
+function rPr_(sz, o) {
+  return '<w:rPr>' + FONT_XML_ + (o.bold ? '<w:b/><w:bCs/>' : '') +
+    (o.color ? '<w:color w:val="' + o.color + '"/>' : '') +
+    '<w:sz w:val="' + Math.round(sz * 2) + '"/><w:szCs w:val="' + Math.round(sz * 2) + '"/>' +
+    (o.u ? '<w:u w:val="single"/>' : '') + '</w:rPr>';
+}
+function run_(text, sz, o) {
+  o = o || {};
+  return '<w:r>' + rPr_(sz, o) + (o.tab ? '<w:tab/>' : '') +
+    '<w:t xml:space="preserve">' + xmlEsc_(text) + '</w:t></w:r>';
+}
+function para_(runs, o) {
+  let ppr = '';
+  if (o.keepNext) ppr += '<w:keepNext/>';
+  if (o.tabRight) ppr += '<w:tabs><w:tab w:val="right" w:pos="' + o.tabRight + '"/></w:tabs>';
+  ppr += '<w:spacing w:before="' + tw_(o.before || 0) + '" w:after="' + tw_(o.after || 0) +
+    '" w:line="' + tw_(o.line) + '" w:lineRule="exact"/>';
+  if (o.indLeft) ppr += '<w:ind w:left="' + o.indLeft + '"/>';
+  if (o.jc) ppr += '<w:jc w:val="' + o.jc + '"/>';
+  return '<w:p><w:pPr>' + ppr + '</w:pPr>' + runs + '</w:p>';
+}
+function cell_(widthTw, paras, o) {
+  o = o || {};
+  return '<w:tc><w:tcPr><w:tcW w:w="' + widthTw + '" w:type="dxa"/>' +
+    (o.span ? '<w:gridSpan w:val="' + o.span + '"/>' : '') +
+    (o.fill ? '<w:shd w:val="clear" w:color="auto" w:fill="' + o.fill + '"/>' : '') +
+    '<w:tcMar><w:top w:w="20" w:type="dxa"/><w:left w:w="' + CELL_MAR_LR_TW_ + '" w:type="dxa"/>' +
+    '<w:bottom w:w="20" w:type="dxa"/><w:right w:w="' + CELL_MAR_LR_TW_ + '" w:type="dxa"/></w:tcMar>' +
+    '<w:vAlign w:val="center"/></w:tcPr>' + paras + '</w:tc>';
+}
+function row_(cells, noSplit) {
+  return '<w:tr>' + (noSplit ? '<w:trPr><w:cantSplit/></w:trPr>' : '') + cells + '</w:tr>';
+}
+
+function buildDocumentXml_(model, S, info) {
+  const L = lineHeightPt_(S);
+  const L12 = 15;
+  const headers = ['বর্তমান রোল', 'নাম', 'প্রাপ্ত জি.পি.এ', 'পূর্ব রোল ও শাখা'];
+
+  const head =
+    para_(run_('সূত্রঃ', 12) + run_('তারিখঃ ' + info.dateText, 12, { tab: true }), { line: L12, tabRight: TABLE_W_TW_ }) +
+    para_(run_(info.examName, 12, { bold: true }), { line: L12, jc: 'center' }) +
+    para_(run_('ফলাফল বিবরণী', 18, { bold: true, u: true }), { line: lineHeightPt_(18), jc: 'center' }) +
+    para_(run_(info.className, 12, { bold: true }), { line: L12, after: 6, jc: 'center' });
+
+  let rows = row_(headers.map(function (h, i) {
+    return cell_(COL_TW_[i], para_(run_(h, S), { line: L, jc: 'center' }), { fill: 'F0F0F0' });
+  }).join(''), true);
+
+  model.forEach(function (g) {
+    rows += row_(cell_(TABLE_W_TW_, para_(run_(g.name, S, { bold: true }), { line: L, keepNext: true }),
+      { span: 4, fill: 'E6E6E6' }), true);
+    g.top.forEach(function (t) {
+      rows += row_(t.map(function (c, i) {
+        return cell_(COL_TW_[i], para_(run_(c, S), { line: L, jc: 'center' }));
+      }).join(''), true);
+    });
+    let inner = para_(run_(g.meritText, S), { line: L, before: 1.5, after: 2 });
+    g.tiers.forEach(function (t) {
+      inner += para_(run_(t.label, S, { u: true }), { line: L, before: 2.5, keepNext: true });
+      inner += para_(run_(t.text, S), { line: L, after: 2 });
+    });
+    rows += row_(cell_(TABLE_W_TW_, inner, { span: 4 }), false);
+  });
+
+  const b = function (side) { return '<w:' + side + ' w:val="single" w:sz="4" w:space="0" w:color="222222"/>'; };
+  const table = '<w:tbl><w:tblPr><w:tblW w:w="' + TABLE_W_TW_ + '" w:type="dxa"/>' +
+    '<w:tblBorders>' + b('top') + b('left') + b('bottom') + b('right') + b('insideH') + b('insideV') + '</w:tblBorders>' +
+    '<w:tblLayout w:type="fixed"/></w:tblPr><w:tblGrid>' +
+    COL_TW_.map(function (w) { return '<w:gridCol w:w="' + w + '"/>'; }).join('') + '</w:tblGrid>' + rows + '</w:tbl>';
+
+  const tail = '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>' +
+    '<w:rPr><w:sz w:val="2"/></w:rPr></w:pPr></w:p>';
+
+  const bottomTw = Math.ceil((FOOTER_PT_ + FOOTER_DIST_PT_ + 8) * 20);
+  const sect = '<w:sectPr><w:footerReference w:type="default" r:id="rId2"/>' +
+    '<w:pgSz w:w="11906" w:h="16838" w:orient="portrait"/>' +
+    '<w:pgMar w:top="' + info.topTw + '" w:right="850" w:bottom="' + bottomTw + '" w:left="850" w:header="708" w:footer="' + tw_(FOOTER_DIST_PT_) + '" w:gutter="0"/></w:sectPr>';
+
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>' +
+    head + table + tail + sect + '</w:body></w:document>';
+}
+
+function buildFooterXml_(info) {
+  const name1 = info.teacher1 ? info.teacher1 : '..............................';
+  const name2 = info.teacher2 ? info.teacher2 : '..............................';
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" ' +
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+    para_(run_('শ্রেণী শিক্ষকঃ', 12, { u: true }), { line: 15 }) +
+    para_(run_('০১. জনাব ' + name1, 12), { line: 15, before: 3, indLeft: 1100 }) +
+    para_(run_('০২. জনাব ' + name2, 12), { line: 15, before: 3, indLeft: 1100 }) +
+    '</w:ftr>';
+}
+
+function buildDocxParts_(model, S, info) {
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  return [
+    { name: '[Content_Types].xml', xml: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+      '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>' +
+      '</Types>' },
+    { name: '_rels/.rels', xml: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+      '</Relationships>' },
+    { name: 'word/_rels/document.xml.rels', xml: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+      '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/>' +
+      '</Relationships>' },
+    { name: 'word/styles.xml', xml: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:styles xmlns:w="' + W + '"><w:docDefaults><w:rPrDefault><w:rPr>' + FONT_XML_ +
+      '<w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="bn-BD" w:eastAsia="bn-BD" w:bidi="bn-BD"/></w:rPr></w:rPrDefault>' +
+      '<w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+      '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
+      '<w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:uiPriority w:val="99"/>' +
+      '<w:semiHidden/><w:unhideWhenUsed/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar>' +
+      '<w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/>' +
+      '</w:tblCellMar></w:tblPr></w:style></w:styles>' },
+    { name: 'word/document.xml', xml: buildDocumentXml_(model, S, info) },
+    { name: 'word/footer1.xml', xml: buildFooterXml_(info) }
+  ];
+}
+
+// Picks the largest font size (12 -> 10pt, 0.5pt steps) whose estimated height fits one page.
+function fitDocx_(model, info) {
+  const topPt = info.topTw / 20;
+  const available = PAGE_H_PT_ - topPt - (FOOTER_PT_ + FOOTER_DIST_PT_ + 8) - FIT_SAFETY_PT_;
+  let chosen = 10, fits = false;
+  for (let S = 12; S >= 10; S -= 0.5) {
+    if (estimateHeightPt_(model, S) <= available) { chosen = S; fits = true; break; }
+  }
+  return { fontSize: chosen, fits: fits, parts: buildDocxParts_(model, chosen, info) };
+}
+
+// ====== PUBLISH (.docx, one page, group-wise) ======
+function generateResultDoc() {
+  const config = getConfig_();
+  if (!config.OutputFolderId) throw new Error('OutputFolderId not set in Config tab');
+
+  const r = computeCategorizedResults_();
+  if (r.unassigned.length > 0) {
+    const codes = r.unassigned.slice(0, 15).map(rollSectionLabel_).join(', ');
+    const more = r.unassigned.length > 15 ? ' ... আরও ' + bn_(r.unassigned.length - 15) + ' জন' : '';
+    throw new Error('Roster-এর Group কলামে গ্রুপ দেওয়া হয়নি: ' + codes + more);
+  }
+
+  const lp = String(config.LetterheadPaper || '').trim().toLowerCase();
+  const letterhead = lp === 'yes' || lp === 'y' || lp === 'true' || lp === 'হ্যাঁ' || lp === '1';
+  const info = {
+    examName: String(config.ExamName || ''),
+    className: String(config.ClassName || ''),
+    dateText: bn_(Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'dd/MM/yy')),
+    teacher1: String(config.ClassTeacher1 || '').trim(),
+    teacher2: String(config.ClassTeacher2 || '').trim(),
+    topTw: letterhead ? 3402 : 850
+  };
+
+  const model = buildResultModel_(r);
+  const built = fitDocx_(model, info);
+
+  const blobs = built.parts.map(function (p) {
+    return Utilities.newBlob(p.xml, 'application/xml', p.name);
+  });
+  const fileName = info.examName + ' - ' + info.className + ' - Result' +
+    (built.fits ? '' : ' (⚠ এক পাতায় ঢোকেনি)') + '.docx';
+  const zip = Utilities.zip(blobs, fileName);
+  zip.setName(fileName);
+  zip.setContentType('application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+
+  if (config.OutputDocId) {
+    try {
+      DriveApp.getFileById(config.OutputDocId).setTrashed(true);
+    } catch (e) {
+      // already gone or the stored ID is stale — nothing to clean up
+    }
+  }
+  const file = DriveApp.getFolderById(config.OutputFolderId).createFile(zip);
+  setConfigValue_('OutputDocId', file.getId());
+
+  return {
+    docUrl: file.getUrl(),
+    fontSize: built.fontSize,
+    warning: built.fits ? '' : 'এক পাতায় ঢোকেনি (১০pt-এও)। ফাইলটি খুলে দেখো।'
+  };
+}
+
+// ====== ONE-TIME SETUP (run once from the editor: pick setupNewResultFormat → Run) ======
+function ensureConfigKey_(key, defaultValue, options) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName('Config');
+  const data = sheet.getDataRange().getValues();
+  let rowIdx = -1;
+  for (let i = 1; i < data.length; i++) {
+    if (data[i][0] === key) { rowIdx = i + 1; break; }
+  }
+  if (rowIdx === -1) {
+    sheet.appendRow([key, defaultValue]);
+    rowIdx = sheet.getLastRow();
+  }
+  if (options) {
+    const rule = SpreadsheetApp.newDataValidation().requireValueInList(options, true).setAllowInvalid(false).build();
+    sheet.getRange(rowIdx, 2).setDataValidation(rule);
+  }
+}
+
+function setupNewResultFormat() {
+  const roster = SpreadsheetApp.getActive().getSheetByName('Roster');
+  if (roster.getMaxColumns() < 4) roster.insertColumnsAfter(roster.getMaxColumns(), 4 - roster.getMaxColumns());
+  if (!roster.getRange(1, 4).getValue()) roster.getRange(1, 4).setValue('Group');
+  const rule = SpreadsheetApp.newDataValidation().requireValueInList(GROUP_ORDER_, true).setAllowInvalid(false).build();
+  roster.getRange(2, 4, Math.max(roster.getMaxRows() - 1, 1), 1).setDataValidation(rule);
+  roster.setColumnWidth(4, 130);
+  ensureConfigKey_('MaxFailedSubjects', 'No limit', ['No limit', '3', '4', '5', '6', '7', '8', '9']);
+  ensureConfigKey_('LetterheadPaper', 'No', ['No', 'Yes']);
+  ensureConfigKey_('ClassTeacher1', '', null);
+  ensureConfigKey_('ClassTeacher2', '', null);
+}
+
+// ====== WEB APP ENTRY POINTS ======
+function doGet(e) {
+  let result;
+  try {
+    if (e.parameter.action === 'getRoster') {
+      result = getRoster_(e.parameter.section);
+    } else if (e.parameter.action === 'getEntries') {
+      result = getEntries_(e.parameter.section);
+    } else if (e.parameter.action === 'getSummary') {
+      result = getCombinedResults();
+    } else {
+      result = { error: 'Unknown action' };
+    }
+  } catch (err) {
+    result = { error: err.message };
+  }
+  return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function doPost(e) {
+  let body, result;
+  try {
+    body = JSON.parse(e.postData.contents);
+  } catch (err) {
+    return ContentService.createTextOutput(JSON.stringify({ error: 'Invalid JSON body' }))
+      .setMimeType(ContentService.MimeType.JSON);
+  }
+  try {
+    if (body.action === 'saveEntry') {
+      result = saveEntry_(body.section, body.roll, body.totalMarks, body.failedCount, body.gpa);
+    } else if (body.action === 'compileResults') {
+      result = compileResults();
+    } else if (body.action === 'generateDoc') {
+      result = generateResultDoc();
+    } else {
+      result = { error: 'Unknown action' };
+    }
+  } catch (err) {
+    result = { error: err.message };
+  }
+  return ContentService.createTextOutput(JSON.stringify(result)).setMimeType(ContentService.MimeType.JSON);
+}
