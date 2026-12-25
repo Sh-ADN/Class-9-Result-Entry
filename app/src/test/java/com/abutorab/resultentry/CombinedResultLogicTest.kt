@@ -9,16 +9,23 @@ import com.abutorab.resultentry.data.GROUP_BUSINESS
 import com.abutorab.resultentry.data.GROUP_HUMANITIES
 import com.abutorab.resultentry.data.GROUP_SCIENCE
 import com.abutorab.resultentry.data.GROUP_UNASSIGNED
+import com.abutorab.resultentry.data.BadRowWarning
+import com.abutorab.resultentry.data.Entry
+import com.abutorab.resultentry.data.MissingStudentWarning
+import com.abutorab.resultentry.data.ResultWarnings
 import com.abutorab.resultentry.data.SummaryStudent
+import com.abutorab.resultentry.data.SyncState
 import com.abutorab.resultentry.ui.CombinedFilterState
 import com.abutorab.resultentry.ui.ListCategoryFilter
 import com.abutorab.resultentry.ui.PassStatusFilter
 import com.abutorab.resultentry.ui.availableGroupFilters
 import com.abutorab.resultentry.ui.buildFilteredCsv
+import com.abutorab.resultentry.ui.collectWarningRollSample
 import com.abutorab.resultentry.ui.computeGroupRollTags
 import com.abutorab.resultentry.ui.computeGroupSummaries
 import com.abutorab.resultentry.ui.countUnassignedGroup
 import com.abutorab.resultentry.ui.filterStudents
+import com.abutorab.resultentry.ui.formatDocWarningMessage
 import com.abutorab.resultentry.ui.formatFontSizeBengali
 import com.abutorab.resultentry.ui.formatGpa
 import com.abutorab.resultentry.ui.formatRollSection
@@ -319,6 +326,32 @@ class CombinedResultLogicTest {
         assertTrue(failedCsv.contains("বিজ্ঞান,A,11,,সাদিয়া ইসলাম"))
         assertTrue(failedCsv.contains("গ্রুপ অনির্ধারিত,B,21,,অজানা শিক্ষার্থী"))
         assertEquals("A_15", studentKey(SummaryStudent(15, "a", "x", 0, 0, null, CATEGORY_MERIT, null)))
+    }
+
+    @Test
+    fun warningFormatting_capsRollsAt15AndHandlesAbsentWarningsLeniently() {
+        val unsent = (1..10).map { roll ->
+            Entry(roll, "A", 700, 0, 4.5, SyncState.DRAFT, 100L)
+        }
+        val missing = (1..8).map { roll ->
+            MissingStudentWarning("B", roll, roll.toString(), "Student $roll")
+        }
+        val warnings = ResultWarnings(
+            missingStudents = missing,
+            badRows = listOf(BadRowWarning("A", 1, "1", "Duplicate roll"))
+        )
+
+        val (sample, overflow) = collectWarningRollSample(unsent, warnings, limit = 15)
+        assertEquals(15, sample.size)
+        // A_1 appears in both unsent and badRows so distinct total is 10 + 8 = 18
+        assertEquals(3, overflow)
+
+        assertEquals("", formatDocWarningMessage("", null))
+        val docMsg = formatDocWarningMessage("এক পাতায় ঢোকেনি", warnings)
+        assertTrue(docMsg.contains("এক পাতায় ঢোকেনি"))
+        assertTrue(docMsg.contains("এন্ট্রি নেই (৮ জন)"))
+        assertTrue(docMsg.contains("সন্দেহজনক সারি (১ টি)"))
+        assertTrue(docMsg.contains("০১ক (Duplicate roll)"))
     }
 
     @Test

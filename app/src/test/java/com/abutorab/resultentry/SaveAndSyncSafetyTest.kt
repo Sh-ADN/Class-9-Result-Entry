@@ -5,6 +5,7 @@ import com.abutorab.resultentry.data.NetworkManager
 import com.abutorab.resultentry.data.ResultDao
 import com.abutorab.resultentry.data.ResultRepository
 import com.abutorab.resultentry.data.Roster
+import com.abutorab.resultentry.data.SaveEntryOutcome
 import com.abutorab.resultentry.data.SyncState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -14,6 +15,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -54,15 +57,36 @@ class SaveAndSyncSafetyTest {
 
         override suspend fun getEntriesBySyncState(syncState: SyncState): List<Entry> =
             entries.value.values.filter { it.syncState == syncState }
+
+        override fun getUnsentEntriesFlow(): Flow<List<Entry>> =
+            entries.map { map ->
+                map.values
+                    .filter { it.syncState == SyncState.DRAFT || it.syncState == SyncState.ERROR }
+                    .sortedWith(compareBy({ it.section }, { it.roll }))
+            }
     }
 
     private class FakeNetworkManager(
         private val getEntriesHandler: suspend (String) -> List<Entry> = { emptyList() },
-        private val saveEntryHandler: suspend (Entry) -> Boolean = { true }
+        private val saveEntryHandler: suspend (Entry) -> Boolean = { true },
+        private val saveOutcomeHandler: (suspend (Entry) -> SaveEntryOutcome)? = null
     ) : NetworkManager() {
         override suspend fun getRoster(section: String): List<Roster> = emptyList()
         override suspend fun getEntries(section: String): List<Entry> = getEntriesHandler(section)
-        override suspend fun saveEntry(entry: Entry): Boolean = saveEntryHandler(entry)
+        override suspend fun saveEntryWithOutcome(entry: Entry): SaveEntryOutcome {
+            if (saveOutcomeHandler != null) return saveOutcomeHandler.invoke(entry)
+            return try {
+                if (saveEntryHandler(entry)) {
+                    SaveEntryOutcome.Success
+                } else {
+                    SaveEntryOutcome.ServerRejected("Rejected")
+                }
+            } catch (e: IOException) {
+                SaveEntryOutcome.NetworkFailure(e.message ?: "Network error")
+            }
+        }
+        override suspend fun saveEntry(entry: Entry): Boolean =
+            saveEntryWithOutcome(entry) is SaveEntryOutcome.Success
     }
 
     private fun entry(
@@ -287,6 +311,91 @@ class SaveAndSyncSafetyTest {
         assertEquals(1, maxConcurrentUploads.get())
         assertEquals(SyncState.SYNCED, dao.getEntry("A", 1)?.syncState)
         assertEquals(SyncState.SYNCED, dao.getEntry("A", 2)?.syncState)
+    }
+
+    @Test
+    fun syncDrafts_stopsAtFirstNetworkFailureAndLeavesRemainingEntriesUntouched() = runTest {
+        val dao = FakeResultDao()
+        dao.insertEntries(
+            (1..5).map { roll ->
+                entry(roll = roll, marks = 600 + roll, state = SyncState.DRAFT, updatedAt = 100L)
+            }
+        )
+        val attemptedRolls = mutableListOf<Int>()
+        val network = FakeNetworkManager(
+            saveOutcomeHandler = { e ->
+                attemptedRolls.add(e.roll)
+                SaveEntryOutcome.NetworkFailure("No internet")
+            }
+        )
+        val repo = ResultRepository(dao, network)
+
+        repo.syncDrafts()
+
+        // Only first entry attempted; remaining 4 stay untouched as DRAFT
+        assertEquals(listOf(1), attemptedRolls)
+        assertEquals(SyncState.ERROR, dao.getEntry("A", 1)?.syncState)
+        for (roll in 2..5) {
+            assertEquals(SyncState.DRAFT, dao.getEntry("A", roll)?.syncState)
+        }
+        assertEquals("No internet", repo.lastSyncError.value)
+        assertNull(repo.lastSuccessfulSyncAt.value)
+    }
+
+    @Test
+    fun syncDrafts_serverRejectionMarksOnlyThatEntryErrorAndContinues() = runTest {
+        val dao = FakeResultDao()
+        dao.insertEntries(
+            (1..4).map { roll ->
+                entry(roll = roll, marks = 700 + roll, state = SyncState.DRAFT, updatedAt = 100L)
+            }
+        )
+        val attemptedRolls = mutableListOf<Int>()
+        val network = FakeNetworkManager(
+            saveOutcomeHandler = { e ->
+                attemptedRolls.add(e.roll)
+                if (e.roll == 2) {
+                    SaveEntryOutcome.ServerRejected("Total marks must be between 0 and 1150")
+                } else {
+                    SaveEntryOutcome.Success
+                }
+            }
+        )
+        val repo = ResultRepository(dao, network)
+
+        repo.syncDrafts()
+
+        assertEquals(listOf(1, 2, 3, 4), attemptedRolls)
+        assertEquals(SyncState.SYNCED, dao.getEntry("A", 1)?.syncState)
+        assertEquals(SyncState.ERROR, dao.getEntry("A", 2)?.syncState)
+        assertEquals(SyncState.SYNCED, dao.getEntry("A", 3)?.syncState)
+        assertEquals(SyncState.SYNCED, dao.getEntry("A", 4)?.syncState)
+        assertNotNull(repo.lastSyncError.value)
+        assertNull(repo.lastSuccessfulSyncAt.value)
+    }
+
+    @Test
+    fun syncDrafts_clearsErrorAndUpdatesLastSuccessfulSyncAtAfterRecovery() = runTest {
+        val dao = FakeResultDao()
+        dao.insertEntry(entry(roll = 1, marks = 750, state = SyncState.DRAFT, updatedAt = 100L))
+        var online = false
+        val network = FakeNetworkManager(
+            saveOutcomeHandler = {
+                if (online) SaveEntryOutcome.Success else SaveEntryOutcome.NetworkFailure("Offline")
+            }
+        )
+        val repo = ResultRepository(dao, network)
+
+        repo.syncDrafts()
+        assertNotNull(repo.lastSyncError.value)
+        assertNull(repo.lastSuccessfulSyncAt.value)
+        assertEquals(SyncState.ERROR, dao.getEntry("A", 1)?.syncState)
+
+        online = true
+        repo.syncDrafts()
+        assertNull(repo.lastSyncError.value)
+        assertNotNull(repo.lastSuccessfulSyncAt.value)
+        assertEquals(SyncState.SYNCED, dao.getEntry("A", 1)?.syncState)
     }
 
     @Test

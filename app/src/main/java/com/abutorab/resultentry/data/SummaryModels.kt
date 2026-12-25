@@ -34,13 +34,37 @@ data class SummaryCounts(
     val specialCount: Int = tier1Count + tier2Count + tier3Count
 )
 
+data class MissingStudentWarning(
+    val section: String,
+    val roll: Int?,
+    val rollLabel: String,
+    val name: String
+)
+
+data class BadRowWarning(
+    val section: String,
+    val roll: Int?,
+    val rollLabel: String,
+    val reason: String
+)
+
+data class ResultWarnings(
+    val missingStudents: List<MissingStudentWarning> = emptyList(),
+    val badRows: List<BadRowWarning> = emptyList()
+) {
+    val hasAny: Boolean
+        get() = missingStudents.isNotEmpty() || badRows.isNotEmpty()
+}
+
 data class SummaryResponse(
     val students: List<SummaryStudent>,
-    val counts: SummaryCounts
+    val counts: SummaryCounts,
+    val warnings: ResultWarnings? = null
 )
 
 data class GenerateDocResponse(
     val docUrl: String,
     val fontSize: Double? = null,
-    val warning: String = ""
+    val warning: String = "",
+    val warnings: ResultWarnings? = null
 )

@@ -75,6 +75,14 @@ fun CombinedResultScreen(
         )
     }
 
+    uiState.generateConfirmDialog?.let { confirmState ->
+        GenerateConfirmAlertDialog(
+            state = confirmState,
+            onConfirm = { viewModel.confirmGenerateDoc() },
+            onDismiss = { viewModel.dismissGenerateConfirmDialog() }
+        )
+    }
+
     uiState.docWarningDialog?.let { warningState ->
         DocWarningAlertDialog(
             state = warningState,
@@ -149,8 +157,16 @@ fun CombinedResultScreen(
                             docUrl = uiState.docUrl,
                             docFontSize = uiState.docFontSize,
                             onCompile = { viewModel.compileResults() },
-                            onGenerateDoc = { viewModel.generateDoc() },
+                            onGenerateDoc = { viewModel.requestGenerateDoc() },
                             onOpenDoc = openDoc
+                        )
+                    }
+
+                    item(key = "sync_status_warnings_strip") {
+                        SyncStatusWarningsStrip(
+                            unsentCount = uiState.unsentCount,
+                            missingCount = uiState.missingCount,
+                            badRowCount = uiState.badRowCount
                         )
                     }
 

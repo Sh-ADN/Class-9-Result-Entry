@@ -1,27 +1,47 @@
 package com.abutorab.resultentry.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
-internal fun isSaveEntryResponseSuccessful(response: String): Boolean {
+sealed class SaveEntryOutcome {
+    data object Success : SaveEntryOutcome()
+    data class ServerRejected(val message: String) : SaveEntryOutcome()
+    data class NetworkFailure(val message: String) : SaveEntryOutcome()
+}
+
+internal fun classifySaveEntryResponse(response: String): SaveEntryOutcome {
     return try {
         val trimmed = response.trim()
-        if (!trimmed.startsWith("{")) return false
+        if (!trimmed.startsWith("{")) {
+            return SaveEntryOutcome.ServerRejected("Invalid server response")
+        }
         val respJson = JSONObject(trimmed)
-        if (respJson.has("error")) return false
+        if (respJson.has("error")) {
+            val errorMsg = respJson.optString("error", "").ifBlank { "Server rejected entry" }
+            return SaveEntryOutcome.ServerRejected(errorMsg)
+        }
         val successValue = respJson.opt("success")
-        successValue is Boolean && successValue
+        if (successValue is Boolean && successValue) {
+            SaveEntryOutcome.Success
+        } else {
+            SaveEntryOutcome.ServerRejected("Server did not confirm success")
+        }
     } catch (_: Exception) {
-        false
+        SaveEntryOutcome.ServerRejected("Invalid server response")
     }
 }
+
+internal fun isSaveEntryResponseSuccessful(response: String): Boolean =
+    classifySaveEntryResponse(response) is SaveEntryOutcome.Success
 
 open class NetworkManager {
     companion object {
@@ -160,12 +180,20 @@ open class NetworkManager {
         }
     }
 
-    open suspend fun saveEntry(entry: Entry): Boolean = withContext(Dispatchers.IO) {
-        val connection = openConnection(
-            url = scriptUrl,
-            method = "POST",
-            readTimeoutMs = DEFAULT_READ_TIMEOUT_MS
-        )
+    open suspend fun saveEntryWithOutcome(entry: Entry): SaveEntryOutcome = withContext(Dispatchers.IO) {
+        val connection = try {
+            openConnection(
+                url = scriptUrl,
+                method = "POST",
+                readTimeoutMs = DEFAULT_READ_TIMEOUT_MS
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            return@withContext SaveEntryOutcome.NetworkFailure(e.message ?: "Network error")
+        } catch (e: Exception) {
+            return@withContext SaveEntryOutcome.NetworkFailure(e.message ?: "Connection failed")
+        }
         try {
             val json = JSONObject().apply {
                 put("action", "saveEntry")
@@ -185,14 +213,23 @@ open class NetworkManager {
                 val response = BufferedReader(InputStreamReader(connection.inputStream, Charsets.UTF_8)).use {
                     it.readText()
                 }
-                isSaveEntryResponseSuccessful(response)
+                classifySaveEntryResponse(response)
             } else {
-                false
+                SaveEntryOutcome.NetworkFailure("HTTP ${connection.responseCode}")
             }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            SaveEntryOutcome.NetworkFailure(e.message ?: "Network error")
+        } catch (e: Exception) {
+            SaveEntryOutcome.NetworkFailure(e.message ?: "Connection failed")
         } finally {
             connection.disconnect()
         }
     }
+
+    open suspend fun saveEntry(entry: Entry): Boolean =
+        saveEntryWithOutcome(entry) is SaveEntryOutcome.Success
 
     suspend fun getSummary(): SummaryResponse = withContext(Dispatchers.IO) {
         val connection = openConnection(
@@ -230,7 +267,8 @@ open class NetworkManager {
                 }
                 val countsObj = jsonObj.getJSONObject("counts")
                 val counts = parseSummaryCounts(countsObj)
-                SummaryResponse(students, counts)
+                val warnings = parseResultWarnings(jsonObj)
+                SummaryResponse(students, counts, warnings)
             } else {
                 throw Exception("Failed to fetch summary: ${connection.responseCode}")
             }
@@ -262,6 +300,52 @@ open class NetworkManager {
             passCount = obj.optInt("passCount", 0),
             totalStudents = obj.optInt("totalStudents", 0),
             specialCount = special
+        )
+    }
+
+    private fun parseResultWarnings(obj: JSONObject): ResultWarnings? {
+        if (!obj.has("warnings") || obj.isNull("warnings")) return null
+        val warningsObj = obj.optJSONObject("warnings") ?: return null
+
+        val missingList = mutableListOf<MissingStudentWarning>()
+        val missingArr = warningsObj.optJSONArray("missingStudents")
+        if (missingArr != null) {
+            for (i in 0 until missingArr.length()) {
+                val item = missingArr.optJSONObject(i) ?: continue
+                val rollInt = item.optIntOrNull("roll")
+                val rollLabel = rollInt?.toString() ?: item.optStringSafe("roll").trim()
+                missingList.add(
+                    MissingStudentWarning(
+                        section = item.optStringSafe("section").trim(),
+                        roll = rollInt,
+                        rollLabel = rollLabel,
+                        name = item.optStringSafe("name").trim()
+                    )
+                )
+            }
+        }
+
+        val badList = mutableListOf<BadRowWarning>()
+        val badArr = warningsObj.optJSONArray("badRows")
+        if (badArr != null) {
+            for (i in 0 until badArr.length()) {
+                val item = badArr.optJSONObject(i) ?: continue
+                val rollInt = item.optIntOrNull("roll")
+                val rollLabel = rollInt?.toString() ?: item.optStringSafe("roll").trim()
+                badList.add(
+                    BadRowWarning(
+                        section = item.optStringSafe("section").trim(),
+                        roll = rollInt,
+                        rollLabel = rollLabel,
+                        reason = item.optStringSafe("reason").trim()
+                    )
+                )
+            }
+        }
+
+        return ResultWarnings(
+            missingStudents = missingList,
+            badRows = badList
         )
     }
 
@@ -319,7 +403,8 @@ open class NetworkManager {
                 GenerateDocResponse(
                     docUrl = jsonObj.getString("docUrl"),
                     fontSize = jsonObj.optDoubleOrNull("fontSize"),
-                    warning = jsonObj.optStringSafe("warning")
+                    warning = jsonObj.optStringSafe("warning"),
+                    warnings = parseResultWarnings(jsonObj)
                 )
             } else {
                 throw Exception("Failed to generate doc: ${connection.responseCode}")

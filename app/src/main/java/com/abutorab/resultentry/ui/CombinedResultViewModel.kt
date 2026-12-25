@@ -5,8 +5,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.abutorab.resultentry.MyApplication
+import com.abutorab.resultentry.data.Entry
 import com.abutorab.resultentry.data.GROUP_UNASSIGNED
 import com.abutorab.resultentry.data.NetworkManager
+import com.abutorab.resultentry.data.ResultRepository
+import com.abutorab.resultentry.data.ResultWarnings
 import com.abutorab.resultentry.data.SummaryResponse
 import com.abutorab.resultentry.data.SummaryStudent
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +29,14 @@ data class DocWarningDialogState(
     val warning: String,
     val fontSize: Double?,
     val docUrl: String
+)
+
+data class GenerateConfirmDialogState(
+    val unsentCount: Int,
+    val missingCount: Int?,
+    val badRowCount: Int?,
+    val sampleRolls: List<String>,
+    val overflowCount: Int
 )
 
 data class CombinedResultUiState(
@@ -48,12 +59,27 @@ data class CombinedResultUiState(
     val groupedStudents: List<StudentGroupSection> = emptyList(),
     val orderedFilteredStudents: List<SummaryStudent> = emptyList(),
     val groupRollTags: Map<String, String> = emptyMap(),
+    val unsentEntries: List<Entry> = emptyList(),
+    val serverWarnings: ResultWarnings? = null,
+    val generateConfirmDialog: GenerateConfirmDialogState? = null,
     val errorDialog: ErrorDialogState? = null,
     val docWarningDialog: DocWarningDialogState? = null,
     val snackbarMessage: String? = null
 ) {
     val filteredCount: Int
         get() = orderedFilteredStudents.size
+
+    val unsentCount: Int
+        get() = unsentEntries.size
+
+    val missingCount: Int?
+        get() = serverWarnings?.missingStudents?.size
+
+    val badRowCount: Int?
+        get() = serverWarnings?.badRows?.size
+
+    val hasPreGenerateWarnings: Boolean
+        get() = unsentCount > 0 || (missingCount ?: 0) > 0 || (badRowCount ?: 0) > 0
 }
 
 private data class OperationState(
@@ -65,26 +91,32 @@ private data class OperationState(
 )
 
 private data class DialogState(
+    val generateConfirmDialog: GenerateConfirmDialogState? = null,
     val errorDialog: ErrorDialogState? = null,
     val docWarningDialog: DocWarningDialogState? = null,
     val snackbarMessage: String? = null
 )
 
-class CombinedResultViewModel(private val networkManager: NetworkManager) : ViewModel() {
+class CombinedResultViewModel(
+    private val networkManager: NetworkManager,
+    private val repository: ResultRepository
+) : ViewModel() {
 
     private val _summary = MutableStateFlow<SummaryResponse?>(null)
     private val _filter = MutableStateFlow(CombinedFilterState())
     private val _isSummaryExpanded = MutableStateFlow(true)
     private val _operation = MutableStateFlow(OperationState())
     private val _dialogs = MutableStateFlow(DialogState())
+    private val _unsentEntries: StateFlow<List<Entry>> = repository.getUnsentEntriesFlow()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val uiState: StateFlow<CombinedResultUiState> = combine(
-        _summary,
+        combine(_summary, _unsentEntries) { summary, unsent -> summary to unsent },
         _filter,
         _isSummaryExpanded,
         _operation,
         _dialogs
-    ) { summary, filter, isSummaryExpanded, operation, dialogs ->
+    ) { (summary, unsentEntries), filter, isSummaryExpanded, operation, dialogs ->
         val students = summary?.students.orEmpty()
         val unassignedCount = countUnassignedGroup(students)
         val availableGroups = availableGroupFilters(students)
@@ -119,6 +151,9 @@ class CombinedResultViewModel(private val networkManager: NetworkManager) : View
             groupedStudents = grouped,
             orderedFilteredStudents = orderedFiltered,
             groupRollTags = groupRollTags,
+            unsentEntries = unsentEntries,
+            serverWarnings = summary?.warnings,
+            generateConfirmDialog = dialogs.generateConfirmDialog,
             errorDialog = dialogs.errorDialog,
             docWarningDialog = dialogs.docWarningDialog,
             snackbarMessage = dialogs.snackbarMessage
@@ -175,6 +210,37 @@ class CombinedResultViewModel(private val networkManager: NetworkManager) : View
         }
     }
 
+    fun requestGenerateDoc() {
+        val state = uiState.value
+        val warnings = state.serverWarnings
+        val unsent = state.unsentEntries
+        if (state.hasPreGenerateWarnings) {
+            val (sampleRolls, overflowCount) = collectWarningRollSample(unsent, warnings, limit = 15)
+            _dialogs.update {
+                it.copy(
+                    generateConfirmDialog = GenerateConfirmDialogState(
+                        unsentCount = unsent.size,
+                        missingCount = warnings?.missingStudents?.size,
+                        badRowCount = warnings?.badRows?.size,
+                        sampleRolls = sampleRolls,
+                        overflowCount = overflowCount
+                    )
+                )
+            }
+        } else {
+            generateDoc()
+        }
+    }
+
+    fun confirmGenerateDoc() {
+        _dialogs.update { it.copy(generateConfirmDialog = null) }
+        generateDoc()
+    }
+
+    fun dismissGenerateConfirmDialog() {
+        _dialogs.update { it.copy(generateConfirmDialog = null) }
+    }
+
     fun generateDoc() {
         viewModelScope.launch {
             _operation.update { it.copy(isGenerating = true) }
@@ -187,11 +253,12 @@ class CombinedResultViewModel(private val networkManager: NetworkManager) : View
                         docFontSize = response.fontSize
                     )
                 }
-                if (response.warning.isNotBlank()) {
+                val combinedWarning = formatDocWarningMessage(response.warning, response.warnings)
+                if (combinedWarning.isNotBlank()) {
                     _dialogs.update {
                         it.copy(
                             docWarningDialog = DocWarningDialogState(
-                                warning = response.warning,
+                                warning = combinedWarning,
                                 fontSize = response.fontSize,
                                 docUrl = response.docUrl
                             )
@@ -291,6 +358,9 @@ val CombinedResultViewModelFactory = object : ViewModelProvider.Factory {
     override fun <T : ViewModel> create(modelClass: Class<T>, extras: CreationExtras): T {
         val application = (extras[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as? MyApplication)
             ?: MyApplication.instance
-        return CombinedResultViewModel(application.container.networkManager) as T
+        return CombinedResultViewModel(
+            networkManager = application.container.networkManager,
+            repository = application.container.resultRepository
+        ) as T
     }
 }

@@ -1,8 +1,10 @@
 package com.abutorab.resultentry.ui
 
 import android.content.SharedPreferences
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.abutorab.resultentry.MyApplication
@@ -24,7 +26,8 @@ import kotlinx.coroutines.launch
 
 class MainViewModel(
     private val repository: ResultRepository,
-    private val sharedPrefs: SharedPreferences
+    private val sharedPrefs: SharedPreferences,
+    private val savedStateHandle: SavedStateHandle
 ) : ViewModel() {
 
     private val _section = MutableStateFlow<String?>(sharedPrefs.getString("section", null))
@@ -32,6 +35,32 @@ class MainViewModel(
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _rowDrafts = MutableStateFlow(
+        decodeRowDrafts(savedStateHandle.get<String>(KEY_ROW_DRAFTS))
+    )
+    internal val rowDrafts: StateFlow<Map<String, PendingRowDraft>> = _rowDrafts.asStateFlow()
+
+    val incompleteCount: StateFlow<Int> = _rowDrafts
+        .map { drafts -> drafts.values.count(::isRowDraftIncomplete) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    internal fun updateRowDraft(section: String, roll: Int, draft: PendingRowDraft) {
+        val key = draftKey(section, roll)
+        val next = LinkedHashMap(_rowDrafts.value)
+        next[key] = draft
+        _rowDrafts.value = next
+        savedStateHandle[KEY_ROW_DRAFTS] = encodeRowDrafts(next)
+    }
+
+    internal fun clearRowDraft(section: String, roll: Int) {
+        val key = draftKey(section, roll)
+        if (!_rowDrafts.value.containsKey(key)) return
+        val next = LinkedHashMap(_rowDrafts.value)
+        next.remove(key)
+        _rowDrafts.value = next
+        savedStateHandle[KEY_ROW_DRAFTS] = encodeRowDrafts(next)
+    }
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val sectionResults: StateFlow<List<StudentResult>> = _section
@@ -50,10 +79,11 @@ class MainViewModel(
         if (query.isBlank()) {
             list
         } else {
-            val q = query.trim().lowercase()
+            val qRaw = query.trim().lowercase()
+            val qDigits = query.trim().toAsciiDigits().lowercase()
             list.filter {
-                it.roster.roll.toString().contains(q) ||
-                it.roster.name.lowercase().contains(q)
+                it.roster.roll.toString().contains(qDigits) ||
+                    it.roster.name.lowercase().contains(qRaw)
             }
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -67,7 +97,32 @@ class MainViewModel(
 
     val isSyncing: StateFlow<Boolean> = repository.isSyncing
 
+    val unsentCount: StateFlow<Int> = repository.getUnsentEntriesFlow()
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    private val _refreshError = MutableStateFlow<String?>(null)
+    val syncError: StateFlow<String?> = combine(
+        _refreshError,
+        repository.lastSyncError
+    ) { refreshErr, repoSyncErr ->
+        repoSyncErr ?: refreshErr
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    private val _lastSuccessfulSyncAt = MutableStateFlow<Long?>(
+        sharedPrefs.getLong(KEY_LAST_SUCCESSFUL_SYNC_AT, -1L).takeIf { it > 0L }
+    )
+    val lastSuccessfulSyncAt: StateFlow<Long?> = _lastSuccessfulSyncAt.asStateFlow()
+
     init {
+        viewModelScope.launch {
+            repository.lastSuccessfulSyncAt.collect { timestamp ->
+                if (timestamp != null && timestamp > 0L) {
+                    sharedPrefs.edit().putLong(KEY_LAST_SUCCESSFUL_SYNC_AT, timestamp).apply()
+                    _lastSuccessfulSyncAt.value = timestamp
+                }
+            }
+        }
         if (_section.value != null) {
             refreshData()
             syncNow()
@@ -80,6 +135,23 @@ class MainViewModel(
         refreshData()
     }
 
+    fun refreshRoster(sectionOverride: String? = null) {
+        val sec = sectionOverride ?: _section.value ?: return
+        viewModelScope.launch {
+            _isRefreshing.value = true
+            try {
+                repository.refreshRoster(sec)
+                _refreshError.value = null
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _refreshError.value = e.message?.takeIf { it.isNotBlank() } ?: "Roster refresh failed"
+            } finally {
+                _isRefreshing.value = false
+            }
+        }
+    }
+
     fun refreshData() {
         val sec = _section.value ?: return
         viewModelScope.launch {
@@ -87,9 +159,12 @@ class MainViewModel(
             try {
                 repository.refreshRoster(sec)
                 repository.refreshEntries(sec)
-                syncNow()
+                _refreshError.value = null
+                repository.syncDrafts()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.printStackTrace()
+                _refreshError.value = e.message?.takeIf { it.isNotBlank() } ?: "Sync failed"
             } finally {
                 _isRefreshing.value = false
             }
@@ -100,9 +175,23 @@ class MainViewModel(
         viewModelScope.launch {
             try {
                 repository.syncDrafts()
+                if (repository.lastSyncError.value == null) {
+                    _refreshError.value = null
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                e.printStackTrace()
+                _refreshError.value = e.message?.takeIf { it.isNotBlank() } ?: "Sync failed"
             }
+        }
+    }
+
+    fun retrySync() {
+        val sec = _section.value
+        if (sec != null) {
+            refreshData()
+        } else {
+            syncNow()
         }
     }
 
@@ -121,6 +210,11 @@ class MainViewModel(
             syncNow()
         }
     }
+
+    companion object {
+        private const val KEY_LAST_SUCCESSFUL_SYNC_AT = "last_successful_sync_at"
+        private const val KEY_ROW_DRAFTS = "row_drafts"
+    }
 }
 
 val MainViewModelFactory = object : ViewModelProvider.Factory {
@@ -128,6 +222,7 @@ val MainViewModelFactory = object : ViewModelProvider.Factory {
         val application = (extras[ViewModelProvider.AndroidViewModelFactory.APPLICATION_KEY] as? MyApplication)
             ?: MyApplication.instance
         val prefs = application.getSharedPreferences("app_prefs", android.content.Context.MODE_PRIVATE)
-        return MainViewModel(application.container.resultRepository, prefs) as T
+        val savedStateHandle = extras.createSavedStateHandle()
+        return MainViewModel(application.container.resultRepository, prefs, savedStateHandle) as T
     }
 }

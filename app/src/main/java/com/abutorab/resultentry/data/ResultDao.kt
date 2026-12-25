@@ -31,4 +31,7 @@ interface ResultDao {
 
     @Query("SELECT * FROM entry WHERE syncState = :syncState")
     suspend fun getEntriesBySyncState(syncState: SyncState): List<Entry>
+
+    @Query("SELECT * FROM entry WHERE syncState IN ('DRAFT', 'ERROR') ORDER BY section ASC, roll ASC")
+    fun getUnsentEntriesFlow(): Flow<List<Entry>>
 }

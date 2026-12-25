@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -75,12 +76,21 @@ import androidx.navigation.compose.*
 import androidx.activity.compose.BackHandler
 import androidx.compose.ui.platform.LocalContext
 import com.abutorab.resultentry.data.StudentResult
+import com.abutorab.resultentry.ui.EntrySafetyThresholds
 import com.abutorab.resultentry.ui.MainViewModel
 import com.abutorab.resultentry.ui.MainViewModelFactory
+import com.abutorab.resultentry.ui.PendingRowDraft
 import com.abutorab.resultentry.ui.RosterGroupChip
+import com.abutorab.resultentry.ui.draftKey
+import com.abutorab.resultentry.ui.evaluateEntrySaveRisk
+import com.abutorab.resultentry.ui.isRowDraftIncomplete
 import com.abutorab.resultentry.ui.theme.MyApplicationTheme
+import com.abutorab.resultentry.ui.toAsciiDigits
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -343,8 +353,30 @@ fun RosterScreen(
     val sectionResults by viewModel.sectionResults.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val isSyncing by viewModel.isSyncing.collectAsState()
+    val unsentCount by viewModel.unsentCount.collectAsState()
+    val incompleteCount by viewModel.incompleteCount.collectAsState()
+    val rowDrafts by viewModel.rowDrafts.collectAsState()
+    val syncError by viewModel.syncError.collectAsState()
+    val lastSuccessfulSyncAt by viewModel.lastSuccessfulSyncAt.collectAsState()
     val currentSection by viewModel.section.collectAsState()
     val searchQuery by viewModel.searchQuery.collectAsState()
+
+    val lastSyncLabel = remember(lastSuccessfulSyncAt) {
+        val ts = lastSuccessfulSyncAt
+        if (ts == null || ts <= 0L) {
+            "never"
+        } else {
+            val now = Date()
+            val syncDate = Date(ts)
+            val dayFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+            val fmt = if (dayFmt.format(now) == dayFmt.format(syncDate)) {
+                SimpleDateFormat("HH:mm", Locale.US)
+            } else {
+                SimpleDateFormat("dd MMM, HH:mm", Locale.US)
+            }
+            fmt.format(syncDate)
+        }
+    }
     
     val syncedCount = remember(sectionResults) { sectionResults.count { it.entry?.syncState == SyncState.SYNCED } }
     val draftCount = remember(sectionResults) { sectionResults.count { it.entry?.syncState == SyncState.DRAFT } }
@@ -658,6 +690,54 @@ fun RosterScreen(
                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             }
 
+            AnimatedVisibility(visible = syncError != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("sync_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = "সিঙ্ক ব্যর্থ",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = if (unsentCount > 0) {
+                                "সিঙ্ক ব্যর্থ — $unsentCount টি এন্ট্রি পাঠানো হয়নি"
+                            } else {
+                                "সিঙ্ক ব্যর্থ — সার্ভারের সাথে সংযোগ হয়নি"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { viewModel.retrySync() },
+                            enabled = !isRefreshing && !isSyncing,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("sync_retry_button")
+                        ) {
+                            Text(
+                                text = "Retry",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+
             // Interactive Compact Header for Section Selection, Live Consideration Summary & Search
             Surface(
                 modifier = Modifier.fillMaxWidth(),
@@ -665,6 +745,72 @@ fun RosterScreen(
                 tonalElevation = 2.dp
             ) {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 5.dp)) {
+                    // Unsent count + last successful sync timestamp
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 3.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = if (unsentCount > 0) {
+                                    if (isDark) Color(0xFF422006) else Color(0xFFFFF3E0)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                                },
+                                shape = RoundedCornerShape(6.dp),
+                                border = if (unsentCount > 0) {
+                                    BorderStroke(1.dp, if (isDark) Color(0xFFF59E0B) else Color(0xFFE65100))
+                                } else {
+                                    null
+                                },
+                                modifier = Modifier.testTag("unsent_count_badge")
+                            ) {
+                                Text(
+                                    text = "Unsent: $unsentCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (unsentCount > 0) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (unsentCount > 0) {
+                                        if (isDark) Color(0xFFFCD34D) else Color(0xFFBF360C)
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+
+                            if (incompleteCount > 0) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                                    modifier = Modifier.testTag("incomplete_count_badge")
+                                ) {
+                                    Text(
+                                        text = "Incomplete: $incompleteCount",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = "last successful sync: $lastSyncLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("last_sync_text")
+                        )
+                    }
+
                     // Row 1: Teacher Name + Compact Missing Filter Pill
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -920,8 +1066,10 @@ fun RosterScreen(
                         contentType = { _, _ -> "student_row" }
                     ) { index, result ->
                         val serialRank = if (selectedCategory != null) rankMap[result.roster.roll] else null
+                        val rowDraft = rowDrafts[draftKey(result.roster.section, result.roster.roll)]
                         QuickEditStudentRow(
                             result = result,
+                            savedDraft = rowDraft,
                             serialRank = serialRank,
                             isTargetFocus = focusedStudentRoll == result.roster.roll,
                             onFocusConsumed = {
@@ -951,6 +1099,12 @@ fun RosterScreen(
                                     showSnackbarMsg("শাখার শেষ শিক্ষার্থীর ফলাফল সম্পন্ন হয়েছে! 🎉")
                                 }
                             },
+                            onDraftChange = { draft ->
+                                viewModel.updateRowDraft(result.roster.section, result.roster.roll, draft)
+                            },
+                            onClearDraft = {
+                                viewModel.clearRowDraft(result.roster.section, result.roster.roll)
+                            },
                             onSave = { roll, totalMarks, failedCount, gpa ->
                                 viewModel.saveEntry(result.roster.section, roll, totalMarks, failedCount, gpa)
                             },
@@ -964,39 +1118,51 @@ fun RosterScreen(
 }
 
 internal fun formatGpaDigits(gpa: Double?): String {
-    if (gpa == null) return ""
+    if (gpa == null || gpa <= 0.0) return ""
     return String.format(java.util.Locale.US, "%.2f", gpa).replace(".", "")
 }
 
 internal fun isGpaComplete(digits: String): Boolean {
-    return digits.length == 3 && digits.all { it in '0'..'9' }
+    val normalized = digits.toAsciiDigits()
+    return normalized.length == 3 && normalized.all { it in '0'..'9' }
 }
 
 internal fun parseCompleteGpa(digits: String): Double? {
-    if (!isGpaComplete(digits)) return null
-    return "${digits[0]}.${digits.substring(1, 3)}".toDoubleOrNull()
+    val normalized = digits.toAsciiDigits()
+    if (!isGpaComplete(normalized)) return null
+    return "${normalized[0]}.${normalized.substring(1, 3)}".toDoubleOrNull()
 }
 
 internal fun isGpaDigitsInvalid(digits: String): Boolean {
-    if (digits.isEmpty()) return false
-    val firstDigit = digits.getOrNull(0)?.takeIf { it in '0'..'9' }?.digitToIntOrNull()
-    if (firstDigit != null && firstDigit > 5) return true
+    val normalized = digits.toAsciiDigits()
+    if (normalized.isEmpty()) return false
+    val firstDigit = normalized.getOrNull(0)?.takeIf { it in '0'..'9' }?.digitToIntOrNull()
+    if (firstDigit != null && (firstDigit == 0 || firstDigit > 5)) return true
     if (firstDigit == 5) {
-        val d1 = digits.getOrNull(1)?.takeIf { it in '0'..'9' }?.digitToIntOrNull()
-        val d2 = digits.getOrNull(2)?.takeIf { it in '0'..'9' }?.digitToIntOrNull()
+        val d1 = normalized.getOrNull(1)?.takeIf { it in '0'..'9' }?.digitToIntOrNull()
+        val d2 = normalized.getOrNull(2)?.takeIf { it in '0'..'9' }?.digitToIntOrNull()
         if ((d1 != null && d1 > 0) || (d2 != null && d2 > 0)) return true
     }
-    if (isGpaComplete(digits)) {
-        val gpa = parseCompleteGpa(digits) ?: return true
-        return gpa !in 0.0..5.0
+    if (isGpaComplete(normalized)) {
+        val gpa = parseCompleteGpa(normalized) ?: return true
+        return gpa !in EntrySafetyThresholds.MIN_GPA..EntrySafetyThresholds.MAX_GPA
     }
     return false
 }
 
+private data class PendingRiskSave(
+    val totalMarks: Int,
+    val failedCount: Int,
+    val gpa: Double?,
+    val reasons: List<String>,
+    val advanceAfter: Boolean
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun QuickEditStudentRow(
+internal fun QuickEditStudentRow(
     result: StudentResult,
+    savedDraft: PendingRowDraft? = null,
     serialRank: Int? = null,
     isTargetFocus: Boolean = false,
     onFocusConsumed: () -> Unit = {},
@@ -1004,17 +1170,26 @@ fun QuickEditStudentRow(
     hasNext: Boolean = false,
     onNavigatePrev: () -> Unit = {},
     onAutoAdvance: () -> Unit = {},
+    onDraftChange: (PendingRowDraft) -> Unit = {},
+    onClearDraft: () -> Unit = {},
     onSave: (Int, Int, Int, Double?) -> Unit,
     showSnackbar: (String) -> Unit
 ) {
     val isDark = isSystemInDarkTheme()
-    var isEdited by remember(result.roster.section, result.roster.roll) { mutableStateOf(false) }
+    var isEdited by remember(result.roster.section, result.roster.roll) {
+        mutableStateOf(savedDraft != null)
+    }
     var saveStatus by remember(result.roster.section, result.roster.roll) { mutableStateOf("idle") } // "idle", "saving", "saved"
+    var pendingRiskSave by remember(result.roster.section, result.roster.roll) { mutableStateOf<PendingRiskSave?>(null) }
 
-    var totalMarks by remember(result.roster.section, result.roster.roll) { mutableStateOf(result.entry?.totalMarks?.toString() ?: "") }
-    var failedCount by remember(result.roster.section, result.roster.roll) { mutableStateOf(result.entry?.failedCount) }
+    var totalMarks by remember(result.roster.section, result.roster.roll) {
+        mutableStateOf(savedDraft?.totalMarks ?: result.entry?.totalMarks?.toString() ?: "")
+    }
+    var failedCount by remember(result.roster.section, result.roster.roll) {
+        mutableStateOf(if (savedDraft != null) savedDraft.failedCount else result.entry?.failedCount)
+    }
     var gpaDigits by remember(result.roster.section, result.roster.roll) {
-        mutableStateOf(formatGpaDigits(result.entry?.gpa))
+        mutableStateOf(savedDraft?.gpaDigits ?: formatGpaDigits(result.entry?.gpa))
     }
 
     val marksFocusRequester = remember(result.roster.section, result.roster.roll) { FocusRequester() }
@@ -1025,17 +1200,50 @@ fun QuickEditStudentRow(
     val latestValues = remember(result.roster.section, result.roster.roll) {
         object {
             var onSaveFn = onSave
-            var edited = false
-            var tmStr = ""
-            var fc: Int? = null
-            var gpaDigits = ""
+            var onClearDraftFn = onClearDraft
+            var existingEntry = result.entry
+            var edited = savedDraft != null
+            var tmStr = savedDraft?.totalMarks ?: result.entry?.totalMarks?.toString() ?: ""
+            var fc: Int? = if (savedDraft != null) savedDraft.failedCount else result.entry?.failedCount
+            var gpaDigits = savedDraft?.gpaDigits ?: formatGpaDigits(result.entry?.gpa)
         }
     }
     latestValues.onSaveFn = onSave
+    latestValues.onClearDraftFn = onClearDraft
+    latestValues.existingEntry = result.entry
     latestValues.edited = isEdited
     latestValues.tmStr = totalMarks
     latestValues.fc = failedCount
     latestValues.gpaDigits = gpaDigits
+
+    fun syncDraftNow() {
+        onDraftChange(
+            PendingRowDraft(
+                totalMarks = latestValues.tmStr,
+                failedCount = latestValues.fc,
+                gpaDigits = latestValues.gpaDigits
+            )
+        )
+    }
+
+    fun restorePreviousValues() {
+        val prev = result.entry
+        val restoredTm = prev?.totalMarks?.toString() ?: ""
+        val restoredFc = prev?.failedCount
+        val restoredGpa = formatGpaDigits(prev?.gpa)
+        totalMarks = restoredTm
+        failedCount = restoredFc
+        gpaDigits = restoredGpa
+        latestValues.tmStr = restoredTm
+        latestValues.fc = restoredFc
+        latestValues.gpaDigits = restoredGpa
+        isEdited = false
+        latestValues.edited = false
+        saveStatus = "idle"
+        pendingGpaFocus = false
+        pendingRiskSave = null
+        latestValues.onClearDraftFn()
+    }
 
     LaunchedEffect(isTargetFocus) {
         if (isTargetFocus) {
@@ -1067,13 +1275,13 @@ fun QuickEditStudentRow(
     }
 
     LaunchedEffect(result.entry) {
-        if (!isEdited && result.entry != null) {
+        if (!isEdited && savedDraft == null && result.entry != null) {
             val newTm = result.entry.totalMarks.toString()
             val newFc = result.entry.failedCount
             if (totalMarks != newTm) totalMarks = newTm
             if (failedCount != newFc) failedCount = newFc
-            // Keep existing gpaDigits when failedCount > 0 saves gpa = null so 0 -> n -> 0 restores it
-            if (result.entry.gpa != null) {
+            // Keep existing gpaDigits when failedCount > 0 saves gpa = null so 0 -> n -> 0 restores it; never pre-fill 0.0
+            if (result.entry.gpa != null && result.entry.gpa > 0.0) {
                 val newGpa = formatGpaDigits(result.entry.gpa)
                 if (gpaDigits != newGpa) gpaDigits = newGpa
             }
@@ -1086,41 +1294,145 @@ fun QuickEditStudentRow(
         }
     }
 
-    val tmInt = totalMarks.toIntOrNull()
-    val isMarksInvalid = totalMarks.isNotEmpty() && (tmInt == null || tmInt !in 0..1150)
+    val tmInt = totalMarks.toAsciiDigits().toIntOrNull()
+    val isMarksInvalid = totalMarks.isNotEmpty() && (
+        tmInt == null || tmInt !in EntrySafetyThresholds.MIN_MARKS..EntrySafetyThresholds.MAX_MARKS
+    )
 
     val isGpaInvalid = isGpaDigitsInvalid(gpaDigits)
+    val isRowIncomplete = isEdited && isRowDraftIncomplete(
+        PendingRowDraft(totalMarks, failedCount, gpaDigits)
+    )
 
-    val commitSaveNow: () -> Boolean = {
-        val tm = latestValues.tmStr.toIntOrNull()
-        val marksValid = tm != null && tm in 0..1150
+    val performVerifiedSave: (Int, Int, Double?) -> Unit = { tm, fc, gpa ->
+        latestValues.onSaveFn(result.roster.roll, tm, fc, gpa)
+        latestValues.onClearDraftFn()
+        latestValues.edited = false
+        isEdited = false
+        saveStatus = "saved"
+    }
+
+    val commitSaveNow: (Boolean) -> Boolean = { advanceAfter ->
+        val tm = latestValues.tmStr.toAsciiDigits().toIntOrNull()
+        val marksValid = tm != null && tm in EntrySafetyThresholds.MIN_MARKS..EntrySafetyThresholds.MAX_MARKS
         val fc = latestValues.fc
-        val gDigits = latestValues.gpaDigits
+        val gDigits = latestValues.gpaDigits.toAsciiDigits()
 
         if (marksValid && fc != null) {
+            val resolvedGpaValid: Boolean
+            val resolvedGpa: Double?
             if (fc > 0) {
-                latestValues.onSaveFn(result.roster.roll, tm!!, fc, null)
-                latestValues.edited = false
-                isEdited = false
-                saveStatus = "saved"
-                true
-            } else if (fc == 0 && isGpaComplete(gDigits) && !isGpaDigitsInvalid(gDigits)) {
+                resolvedGpaValid = true
+                resolvedGpa = null
+            } else if (isGpaComplete(gDigits) && !isGpaDigitsInvalid(gDigits)) {
                 val g = parseCompleteGpa(gDigits)
-                if (g != null && g in 0.0..5.0) {
-                    latestValues.onSaveFn(result.roster.roll, tm!!, 0, g)
-                    latestValues.edited = false
-                    isEdited = false
-                    saveStatus = "saved"
-                    true
+                if (g != null && g in EntrySafetyThresholds.MIN_GPA..EntrySafetyThresholds.MAX_GPA) {
+                    resolvedGpaValid = true
+                    resolvedGpa = g
                 } else {
-                    false
+                    resolvedGpaValid = false
+                    resolvedGpa = null
                 }
             } else {
+                resolvedGpaValid = false
+                resolvedGpa = null
+            }
+
+            if (!resolvedGpaValid) {
                 false
+            } else {
+                val riskCheck = evaluateEntrySaveRisk(latestValues.existingEntry, tm, fc)
+                if (riskCheck.isRisky) {
+                    saveStatus = "idle"
+                    pendingRiskSave = PendingRiskSave(
+                        totalMarks = tm,
+                        failedCount = fc,
+                        gpa = resolvedGpa,
+                        reasons = riskCheck.reasons,
+                        advanceAfter = advanceAfter
+                    )
+                    false
+                } else {
+                    performVerifiedSave(tm, fc, resolvedGpa)
+                    true
+                }
             }
         } else {
             false
         }
+    }
+
+    pendingRiskSave?.let { risk ->
+        val oldEntry = result.entry
+        AlertDialog(
+            onDismissRequest = { restorePreviousValues() },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = {
+                Text(
+                    text = "পরিবর্তনটি নিশ্চিত করুন",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (oldEntry != null) {
+                        val oldGpaText = oldEntry.gpa?.takeIf { it > 0.0 }?.let {
+                            String.format(java.util.Locale.US, "%.2f", it)
+                        } ?: "—"
+                        Text(
+                            text = "আগে: নম্বর ${oldEntry.totalMarks}, ফেল ${oldEntry.failedCount}, GPA $oldGpaText",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val newGpaText = risk.gpa?.let {
+                        String.format(java.util.Locale.US, "%.2f", it)
+                    } ?: "—"
+                    Text(
+                        text = "নতুন: নম্বর ${risk.totalMarks}, ফেল ${risk.failedCount}, GPA $newGpaText",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    risk.reasons.forEach { reason ->
+                        Text(
+                            text = "• $reason",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val pending = pendingRiskSave ?: return@Button
+                        pendingRiskSave = null
+                        performVerifiedSave(pending.totalMarks, pending.failedCount, pending.gpa)
+                        if (pending.advanceAfter) {
+                            onAutoAdvance()
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_risky_save_button_${result.roster.roll}")
+                ) {
+                    Text("সংরক্ষণ করুন")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { restorePreviousValues() },
+                    modifier = Modifier.testTag("cancel_risky_save_button_${result.roster.roll}")
+                ) {
+                    Text("বাতিল")
+                }
+            }
+        )
     }
 
     fun requestMarksFocusSafely() {
@@ -1134,10 +1446,10 @@ fun QuickEditStudentRow(
             return
         }
         if (latestValues.edited) {
-            val tm = latestValues.tmStr.toIntOrNull()
-            val marksValid = tm != null && tm in 0..1150
+            val tm = latestValues.tmStr.toAsciiDigits().toIntOrNull()
+            val marksValid = tm != null && tm in EntrySafetyThresholds.MIN_MARKS..EntrySafetyThresholds.MAX_MARKS
             val fc = latestValues.fc
-            val gDigits = latestValues.gpaDigits
+            val gDigits = latestValues.gpaDigits.toAsciiDigits()
 
             if (!marksValid) {
                 showSnackbar("সঠিক মোট নম্বর দিন (০-১১৫০)")
@@ -1149,6 +1461,7 @@ fun QuickEditStudentRow(
                 latestValues.fc = 0
                 isEdited = true
                 latestValues.edited = true
+                syncDraftNow()
                 pendingGpaFocus = true
                 showSnackbar("ফেল বিষয় ০ (পাস) ধরা হয়েছে — জিপিএ দিন")
                 return
@@ -1156,7 +1469,7 @@ fun QuickEditStudentRow(
             if (fc == 0) {
                 if (isGpaDigitsInvalid(gDigits)) {
                     pendingGpaFocus = true
-                    showSnackbar("অনুগ্রহ করে বৈধ জিপিএ দিন (০.০ - ৫.০)")
+                    showSnackbar("জিপিএ ১.০০ থেকে ৫.০০ এর মধ্যে হতে হবে (০.xx গ্রহণযোগ্য নয়)")
                     return
                 }
                 if (!isGpaComplete(gDigits)) {
@@ -1165,8 +1478,10 @@ fun QuickEditStudentRow(
                     return
                 }
             }
-            if (!commitSaveNow()) {
-                showSnackbar("সম্পূর্ণ ও সঠিক তথ্য দিন")
+            if (!commitSaveNow(true)) {
+                if (pendingRiskSave == null) {
+                    showSnackbar("সম্পূর্ণ ও সঠিক তথ্য দিন")
+                }
                 return
             }
         }
@@ -1183,12 +1498,12 @@ fun QuickEditStudentRow(
     }
 
     // Debounced Auto-Save Loop (1.5s of no typing) - ONLY active when user has modified data
-    if (isEdited) {
+    if (isEdited && pendingRiskSave == null) {
         LaunchedEffect(totalMarks, failedCount, gpaDigits) {
-            val tm = totalMarks.toIntOrNull()
-            val marksValid = tm != null && tm in 0..1150
+            val tm = totalMarks.toAsciiDigits().toIntOrNull()
+            val marksValid = tm != null && tm in EntrySafetyThresholds.MIN_MARKS..EntrySafetyThresholds.MAX_MARKS
             val fc = failedCount
-            val gDigits = gpaDigits
+            val gDigits = gpaDigits.toAsciiDigits()
             val canSave = marksValid && fc != null && (
                 fc > 0 || (fc == 0 && isGpaComplete(gDigits) && !isGpaDigitsInvalid(gDigits))
             )
@@ -1202,25 +1517,33 @@ fun QuickEditStudentRow(
 
             saveStatus = "saving"
             delay(1500)
-            commitSaveNow()
+            commitSaveNow(false)
         }
     }
 
     DisposableEffect(result.roster.section, result.roster.roll) {
         onDispose {
             if (latestValues.edited) {
-                val tm = latestValues.tmStr.toIntOrNull()
-                val marksValid = tm != null && tm in 0..1150
+                val tm = latestValues.tmStr.toAsciiDigits().toIntOrNull()
+                val marksValid = tm != null && tm in EntrySafetyThresholds.MIN_MARKS..EntrySafetyThresholds.MAX_MARKS
                 val fc = latestValues.fc
-                val gDigits = latestValues.gpaDigits
+                val gDigits = latestValues.gpaDigits.toAsciiDigits()
                 if (marksValid && fc != null) {
-                    if (fc > 0) {
-                        latestValues.onSaveFn(result.roster.roll, tm!!, fc, null)
-                        latestValues.edited = false
-                    } else if (fc == 0 && isGpaComplete(gDigits) && !isGpaDigitsInvalid(gDigits)) {
-                        val g = parseCompleteGpa(gDigits)
-                        if (g != null && g in 0.0..5.0) {
-                            latestValues.onSaveFn(result.roster.roll, tm!!, 0, g)
+                    val resolvedGpa = if (fc > 0) {
+                        null
+                    } else if (isGpaComplete(gDigits) && !isGpaDigitsInvalid(gDigits)) {
+                        parseCompleteGpa(gDigits)?.takeIf {
+                            it in EntrySafetyThresholds.MIN_GPA..EntrySafetyThresholds.MAX_GPA
+                        }
+                    } else {
+                        null
+                    }
+                    val complete = fc > 0 || resolvedGpa != null
+                    if (complete) {
+                        val riskCheck = evaluateEntrySaveRisk(latestValues.existingEntry, tm!!, fc)
+                        if (!riskCheck.isRisky) {
+                            latestValues.onSaveFn(result.roster.roll, tm, fc, resolvedGpa)
+                            latestValues.onClearDraftFn()
                             latestValues.edited = false
                         }
                     }
@@ -1371,6 +1694,23 @@ fun QuickEditStudentRow(
                             }
                         }
 
+                        if (isRowIncomplete) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.errorContainer)
+                                    .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("incomplete_row_tag_${result.roster.roll}")
+                            ) {
+                                Text(
+                                    text = "অসম্পূর্ণ",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+
                         RosterGroupChip(
                             studentGroup = result.roster.studentGroup,
                             roll = result.roster.roll
@@ -1413,10 +1753,12 @@ fun QuickEditStudentRow(
                 OutlinedTextField(
                     value = totalMarks,
                     onValueChange = {
-                        totalMarks = it
-                        latestValues.tmStr = it
+                        val normalized = it.toAsciiDigits().filter { ch -> ch in '0'..'9' }
+                        totalMarks = normalized
+                        latestValues.tmStr = normalized
                         isEdited = true
                         latestValues.edited = true
+                        syncDraftNow()
                     },
                     label = { Text("Total Marks") },
                     placeholder = { Text("0-1150") },
@@ -1431,6 +1773,7 @@ fun QuickEditStudentRow(
                                 latestValues.fc = 0
                                 isEdited = true
                                 latestValues.edited = true
+                                syncDraftNow()
                                 pendingGpaFocus = true
                             } else if (latestValues.fc == 0) {
                                 pendingGpaFocus = true
@@ -1479,6 +1822,7 @@ fun QuickEditStudentRow(
                                 }
                                 isEdited = true
                                 latestValues.edited = true
+                                syncDraftNow()
                             }
                         )
                     }
@@ -1497,6 +1841,7 @@ fun QuickEditStudentRow(
                                 pendingGpaFocus = false
                                 isEdited = true
                                 latestValues.edited = true
+                                syncDraftNow()
                             }
                         )
                     }
@@ -1519,10 +1864,12 @@ fun QuickEditStudentRow(
                     GpaInputBoxes(
                         value = gpaDigits,
                         onValueChange = {
-                            gpaDigits = it
-                            latestValues.gpaDigits = it
+                            val normalized = it.toAsciiDigits()
+                            gpaDigits = normalized
+                            latestValues.gpaDigits = normalized
                             isEdited = true
                             latestValues.edited = true
+                            syncDraftNow()
                         },
                         isError = isGpaInvalid,
                         firstBoxFocusRequester = gpaFocusRequester,
@@ -1532,7 +1879,7 @@ fun QuickEditStudentRow(
                     )
                     if (isGpaInvalid) {
                         Text(
-                            text = "Valid GPA: 0.0 to 5.0",
+                            text = "বৈধ জিপিএ: ১.০০ থেকে ৫.০০ (০.xx গ্রহণযোগ্য নয়)",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.padding(top = 2.dp, start = 4.dp)
@@ -1651,10 +1998,11 @@ fun GpaInputBoxes(
             keyboardType = KeyboardType.Decimal,
             imeAction = ImeAction.Next,
             onValueChange = { newStr ->
-                if (newStr.contains('.')) {
+                val normalized = newStr.toAsciiDigits()
+                if (normalized.contains('.')) {
                     pendingFocus = 1
                 } else {
-                    val digit = newStr.replace(Regex("[^\\d]"), "").lastOrNull()
+                    val digit = normalized.replace(Regex("[^\\d]"), "").lastOrNull()
                     if (digit != null) {
                         setDigit(0, digit)
                         pendingFocus = 1
@@ -1677,7 +2025,7 @@ fun GpaInputBoxes(
             focusRequester = focusRequesters[1],
             imeAction = ImeAction.Next,
             onValueChange = { newStr ->
-                val digit = newStr.replace(Regex("[^\\d]"), "").lastOrNull()
+                val digit = newStr.toAsciiDigits().replace(Regex("[^\\d]"), "").lastOrNull()
                 if (digit != null) {
                     setDigit(1, digit)
                     pendingFocus = 2
@@ -1696,7 +2044,7 @@ fun GpaInputBoxes(
             focusRequester = focusRequesters[2],
             imeAction = ImeAction.Done,
             onValueChange = { newStr ->
-                val digit = newStr.replace(Regex("[^\\d]"), "").lastOrNull()
+                val digit = newStr.toAsciiDigits().replace(Regex("[^\\d]"), "").lastOrNull()
                 if (digit != null) {
                     val updated = setDigit(2, digit)
                     if (isGpaComplete(updated)) {

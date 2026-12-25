@@ -23,6 +23,14 @@ class ResultRepository(
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
+    private val _lastSyncError = MutableStateFlow<String?>(null)
+    val lastSyncError: StateFlow<String?> = _lastSyncError.asStateFlow()
+
+    private val _lastSuccessfulSyncAt = MutableStateFlow<Long?>(null)
+    val lastSuccessfulSyncAt: StateFlow<Long?> = _lastSuccessfulSyncAt.asStateFlow()
+
+    fun getUnsentEntriesFlow(): Flow<List<Entry>> = resultDao.getUnsentEntriesFlow()
+
     fun getStudentResults(section: String): Flow<List<StudentResult>> {
         return combine(
             resultDao.getRosterFlow(section),
@@ -99,15 +107,44 @@ class ResultRepository(
             (drafts + errors).distinctBy { it.section to it.roll }
         }
 
+        var firstError: String? = null
+        var stoppedOnNetworkFailure = false
+
         for (entry in toSync) {
-            val success = try {
-                networkManager.saveEntry(entry)
+            val outcome = try {
+                networkManager.saveEntryWithOutcome(entry)
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                false
+            } catch (e: Exception) {
+                SaveEntryOutcome.NetworkFailure(e.message ?: "Network error")
             }
-            markUploadResult(entry, success)
+
+            when (outcome) {
+                is SaveEntryOutcome.Success -> {
+                    markUploadResult(entry, true)
+                }
+
+                is SaveEntryOutcome.ServerRejected -> {
+                    markUploadResult(entry, false)
+                    if (firstError == null) {
+                        firstError = outcome.message
+                    }
+                }
+
+                is SaveEntryOutcome.NetworkFailure -> {
+                    markUploadResult(entry, false)
+                    firstError = outcome.message
+                    stoppedOnNetworkFailure = true
+                    break
+                }
+            }
+        }
+
+        if (stoppedOnNetworkFailure || firstError != null) {
+            _lastSyncError.value = firstError
+        } else {
+            _lastSyncError.value = null
+            _lastSuccessfulSyncAt.value = System.currentTimeMillis()
         }
     }
 

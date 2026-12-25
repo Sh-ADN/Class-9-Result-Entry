@@ -257,6 +257,71 @@ fun CombinedActionsBar(
 }
 
 @Composable
+fun SyncStatusWarningsStrip(
+    unsentCount: Int,
+    missingCount: Int?,
+    badRowCount: Int?
+) {
+    val hasWarning = unsentCount > 0 || (missingCount ?: 0) > 0 || (badRowCount ?: 0) > 0
+    val isDark = isSystemInDarkTheme()
+    val bgColor = if (hasWarning) {
+        if (isDark) Color(0xFF3E2723) else Color(0xFFFFF3E0)
+    } else {
+        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    }
+    val borderColor = if (hasWarning) {
+        if (isDark) Color(0xFFFFB74D).copy(alpha = 0.6f) else Color(0xFFE65100).copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+    }
+    val contentColor = if (hasWarning) {
+        if (isDark) Color(0xFFFFE0B2) else Color(0xFFBF360C)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    val parts = buildList {
+        add("এই ফোনে আনসেন্ট: ${unsentCount.toBengali()}")
+        if (missingCount != null) add("এন্ট্রি নেই: ${missingCount.toBengali()}")
+        if (badRowCount != null) add("সন্দেহজনক সারি: ${badRowCount.toBengali()}")
+    }
+
+    Surface(
+        color = bgColor,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, borderColor),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .testTag("combined_warnings_strip")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (hasWarning) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = "সতর্কতা",
+                    tint = contentColor,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = parts.joinToString(" · "),
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontWeight = if (hasWarning) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = contentColor
+            )
+        }
+    }
+}
+
+@Composable
 fun MissingGroupWarningBanner(
     unassignedCount: Int,
     onClick: () -> Unit
@@ -984,6 +1049,90 @@ fun EmptyCombinedResultState(
             }
         }
     }
+}
+
+@Composable
+fun GenerateConfirmAlertDialog(
+    state: GenerateConfirmDialogState,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error
+            )
+        },
+        title = {
+            Text(
+                text = "রেজাল্ট ডক তৈরি করবেন?",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "নিচের বিষয়গুলো এখনো বাকি বা সন্দেহজনক আছে:",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "• এই ফোনে আনসেন্ট: ${state.unsentCount.toBengali()}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (state.unsentCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (state.missingCount != null) {
+                        Text(
+                            text = "• এন্ট্রি নেই: ${state.missingCount.toBengali()}",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (state.missingCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (state.badRowCount != null) {
+                        Text(
+                            text = "• সন্দেহজনক সারি: ${state.badRowCount.toBengali()}",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (state.badRowCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (state.sampleRolls.isNotEmpty()) {
+                    val moreText = if (state.overflowCount > 0) " ... আরও ${state.overflowCount.toBengali()} টি" else ""
+                    Text(
+                        text = "রোল: ${state.sampleRolls.joinToString(", ")}$moreText",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("confirm_generate_doc_button")
+            ) {
+                Text("তবুও তৈরি করুন")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("cancel_generate_doc_button")
+            ) {
+                Text("ফিরে যান")
+            }
+        }
+    )
 }
 
 @Composable

@@ -5,10 +5,12 @@ import com.abutorab.resultentry.data.CATEGORY_2ND_CONSIDERATION
 import com.abutorab.resultentry.data.CATEGORY_MERIT
 import com.abutorab.resultentry.data.CATEGORY_NOT_PASSED
 import com.abutorab.resultentry.data.CATEGORY_SPECIAL_CONSIDERATION
+import com.abutorab.resultentry.data.Entry
 import com.abutorab.resultentry.data.GROUP_BUSINESS
 import com.abutorab.resultentry.data.GROUP_HUMANITIES
 import com.abutorab.resultentry.data.GROUP_SCIENCE
 import com.abutorab.resultentry.data.GROUP_UNASSIGNED
+import com.abutorab.resultentry.data.ResultWarnings
 import com.abutorab.resultentry.data.SummaryStudent
 import java.math.BigDecimal
 import java.util.Locale
@@ -195,6 +197,69 @@ fun formatRollSection(roll: Int, section: String): String {
         else -> section
     }
     return "$rollStr$secStr"
+}
+
+fun formatWarningRollCode(roll: Int?, rollLabel: String, section: String): String {
+    if (roll != null) return formatRollSection(roll, section)
+    val secStr = when (section.uppercase(Locale.US)) {
+        "A" -> "ক"
+        "B" -> "খ"
+        "C" -> "গ"
+        else -> section
+    }
+    return "${rollLabel.toBengaliDigits()}$secStr"
+}
+
+fun collectWarningRollSample(
+    unsentEntries: List<Entry>,
+    serverWarnings: ResultWarnings?,
+    limit: Int = 15
+): Pair<List<String>, Int> {
+    val allCodes = linkedSetOf<String>()
+    unsentEntries.forEach { entry ->
+        allCodes.add(formatRollSection(entry.roll, entry.section))
+    }
+    serverWarnings?.missingStudents?.forEach { missing ->
+        allCodes.add(formatWarningRollCode(missing.roll, missing.rollLabel, missing.section))
+    }
+    serverWarnings?.badRows?.forEach { bad ->
+        allCodes.add(formatWarningRollCode(bad.roll, bad.rollLabel, bad.section))
+    }
+    val list = allCodes.toList()
+    val sample = list.take(limit)
+    val overflow = (list.size - sample.size).coerceAtLeast(0)
+    return sample to overflow
+}
+
+fun formatDocWarningMessage(baseWarning: String, warnings: ResultWarnings?): String {
+    val parts = mutableListOf<String>()
+    if (baseWarning.isNotBlank()) {
+        parts.add(baseWarning.trim())
+    }
+    if (warnings != null) {
+        if (warnings.missingStudents.isNotEmpty()) {
+            val missingCodes = warnings.missingStudents.take(15).map {
+                formatWarningRollCode(it.roll, it.rollLabel, it.section)
+            }
+            val more = warnings.missingStudents.size - missingCodes.size
+            val suffix = if (more > 0) " ... আরও ${more.toBengali()} জন" else ""
+            parts.add(
+                "এন্ট্রি নেই (${warnings.missingStudents.size.toBengali()} জন): ${missingCodes.joinToString(", ")}$suffix"
+            )
+        }
+        if (warnings.badRows.isNotEmpty()) {
+            val badLines = warnings.badRows.take(15).map {
+                val code = formatWarningRollCode(it.roll, it.rollLabel, it.section)
+                if (it.reason.isNotBlank()) "$code (${it.reason})" else code
+            }
+            val more = warnings.badRows.size - badLines.size
+            val suffix = if (more > 0) "\n... আরও ${more.toBengali()} টি" else ""
+            parts.add(
+                "সন্দেহজনক সারি (${warnings.badRows.size.toBengali()} টি):\n${badLines.joinToString("\n")}$suffix"
+            )
+        }
+    }
+    return parts.joinToString("\n\n")
 }
 
 fun formatGpa(gpa: Double?): String =
