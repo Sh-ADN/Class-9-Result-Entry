@@ -27,6 +27,9 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Run Unit Tests
+        run: gradle :app:testDebugUnitTest
+
       - name: Decode Keystore
         run: echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 --decode > $GITHUB_WORKSPACE/upload-keystore.jks
 
@@ -44,6 +47,29 @@ jobs:
         with:
           name: app-release-apk
           path: app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload R8 Mapping Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: r8-mapping-v1.${{ github.run_number }}
+          path: app/build/outputs/mapping/release/mapping.txt
+
+      - name: Tag Versioned Release
+        run: |
+          git tag v1.${{ github.run_number }}
+          git push origin v1.${{ github.run_number }}
+
+      - name: Publish Versioned Release
+        uses: softprops/action-gh-release@v1
+        with:
+          tag_name: v1.${{ github.run_number }}
+          name: v1.${{ github.run_number }} (Build ${{ github.run_number }})
+          files: |
+            app/build/outputs/apk/release/app-release.apk
+            app/build/outputs/mapping/release/mapping.txt
+          body: Version v1.${{ github.run_number }} (build ${{ github.run_number }}).
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Move latest tag to this commit
         run: |

@@ -1,25 +1,16 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Preserve line numbers and mask file names so mapping.txt cleanly deobfuscates release crashes.
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# Room loads the KSP-generated AppDatabase_Impl class by name via reflection at runtime.
+-keep class * extends androidx.room.RoomDatabase { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
+# Converters.kt persists SyncState using .name and restores it via SyncState.valueOf(String).
+-keepclassmembers enum com.abutorab.resultentry.data.SyncState {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    <fields>;
+}
 
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
-
-# Keep data model classes for Room and Networking to prevent crashes in release mode
--keep class **.data.** { *; }
--keep class **.models.** { *; }
+# org.json ships in the Android framework SDK (not in the APK), so no keep rule is needed.
+# kotlinx.coroutines and Jetpack Compose supply their own consumer ProGuard rules via their AARs.

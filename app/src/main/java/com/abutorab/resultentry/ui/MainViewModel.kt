@@ -114,6 +114,11 @@ class MainViewModel(
     )
     val lastSuccessfulSyncAt: StateFlow<Long?> = _lastSuccessfulSyncAt.asStateFlow()
 
+    private val _offRosterRolls = MutableStateFlow<Set<Int>>(
+        loadOffRosterRolls(_section.value)
+    )
+    val offRosterRolls: StateFlow<Set<Int>> = _offRosterRolls.asStateFlow()
+
     init {
         viewModelScope.launch {
             repository.lastSuccessfulSyncAt.collect { timestamp ->
@@ -123,15 +128,41 @@ class MainViewModel(
                 }
             }
         }
+        viewModelScope.launch {
+            repository.offRosterRollsBySection.collect { map ->
+                if (map.isEmpty()) return@collect
+                val editor = sharedPrefs.edit()
+                map.forEach { (sec, rolls) ->
+                    editor.putStringSet(
+                        KEY_OFF_ROSTER_PREFIX + sec,
+                        rolls.map { it.toString() }.toSet()
+                    )
+                }
+                editor.apply()
+                val currentSec = _section.value
+                if (currentSec != null && map.containsKey(currentSec)) {
+                    _offRosterRolls.value = map[currentSec].orEmpty()
+                }
+            }
+        }
         if (_section.value != null) {
             refreshData()
             syncNow()
         }
     }
 
+    private fun loadOffRosterRolls(section: String?): Set<Int> {
+        if (section == null) return emptySet()
+        return sharedPrefs.getStringSet(KEY_OFF_ROSTER_PREFIX + section, emptySet())
+            .orEmpty()
+            .mapNotNull { it.toIntOrNull() }
+            .toSet()
+    }
+
     fun setSection(newSection: String) {
         sharedPrefs.edit().putString("section", newSection).apply()
         _section.value = newSection
+        _offRosterRolls.value = loadOffRosterRolls(newSection)
         refreshData()
     }
 
@@ -214,6 +245,7 @@ class MainViewModel(
     companion object {
         private const val KEY_LAST_SUCCESSFUL_SYNC_AT = "last_successful_sync_at"
         private const val KEY_ROW_DRAFTS = "row_drafts"
+        private const val KEY_OFF_ROSTER_PREFIX = "off_roster_rolls_"
     }
 }
 

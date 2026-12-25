@@ -1,3 +1,17 @@
 <resources>
     <string name="app_name">Class 9 Result Entry</string>
+    <string name="app_version_format">Version %1$s (Build %2$d)</string>
+    <string name="label_combined_result">সম্মিলিত ফলাফল</string>
+    <string name="label_compile_results">ফলাফল সংকলন</string>
+    <string name="label_generate_result_doc">ফলাফল ডক তৈরি</string>
+    <string name="badge_synced_count">সিঙ্ক হয়েছে: %1$d</string>
+    <string name="badge_drafts_count">খসড়া: %1$d</string>
+    <string name="badge_pending_count">বাকি: %1$d</string>
+    <string name="badge_missing_count">এন্ট্রি নেই: %1$d</string>
+    <string name="badge_unsent_count">আনসেন্ট: %1$d</string>
+    <string name="label_export">এক্সপোর্ট</string>
+    <string name="label_refresh_roster">রোস্টার রিফ্রেশ</string>
+    <string name="label_sync_now">এখনই সিঙ্ক</string>
+    <string name="label_settings">সেটিংস</string>
+    <string name="label_off_roster">রোস্টারে নেই</string>
 </resources>

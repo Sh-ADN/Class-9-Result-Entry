@@ -29,6 +29,9 @@ class ResultRepository(
     private val _lastSuccessfulSyncAt = MutableStateFlow<Long?>(null)
     val lastSuccessfulSyncAt: StateFlow<Long?> = _lastSuccessfulSyncAt.asStateFlow()
 
+    private val _offRosterRollsBySection = MutableStateFlow<Map<String, Set<Int>>>(emptyMap())
+    val offRosterRollsBySection: StateFlow<Map<String, Set<Int>>> = _offRosterRollsBySection.asStateFlow()
+
     fun getUnsentEntriesFlow(): Flow<List<Entry>> = resultDao.getUnsentEntriesFlow()
 
     fun getStudentResults(section: String): Flow<List<StudentResult>> {
@@ -45,7 +48,25 @@ class ResultRepository(
 
     suspend fun refreshRoster(section: String) {
         val remoteRoster = networkManager.getRoster(section)
-        resultDao.insertRoster(remoteRoster)
+        if (remoteRoster.isEmpty()) return
+        val remoteRolls = remoteRoster.map { it.roll }.toSet()
+        dbMutex.withLock {
+            val localRoster = resultDao.getRoster(section)
+            val entryRolls = resultDao.getEntries(section).map { it.roll }.toSet()
+            val toDelete = localRoster.filter { it.roll !in remoteRolls && it.roll !in entryRolls }
+            val removedWithEntry = localRoster
+                .filter { it.roll !in remoteRolls && it.roll in entryRolls }
+                .map { it.roll }
+                .toSet()
+
+            resultDao.insertRoster(remoteRoster)
+            if (toDelete.isNotEmpty()) {
+                resultDao.deleteRosterRows(toDelete)
+            }
+            val nextOffRoster = LinkedHashMap(_offRosterRollsBySection.value)
+            nextOffRoster[section] = removedWithEntry
+            _offRosterRollsBySection.value = nextOffRoster
+        }
     }
 
     suspend fun refreshEntries(section: String) {

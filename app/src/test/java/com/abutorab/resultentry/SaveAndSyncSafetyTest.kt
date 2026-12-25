@@ -38,6 +38,11 @@ class SaveAndSyncSafetyTest {
             rosters.value = rosters.value + roster.associateBy { it.section to it.roll }
         }
 
+        override suspend fun deleteRosterRows(rows: List<Roster>) {
+            val keysToRemove = rows.map { it.section to it.roll }.toSet()
+            rosters.value = rosters.value.filterKeys { it !in keysToRemove }
+        }
+
         override fun getEntriesFlow(section: String): Flow<List<Entry>> =
             entries.map { map -> map.values.filter { it.section == section } }
 
@@ -67,11 +72,12 @@ class SaveAndSyncSafetyTest {
     }
 
     private class FakeNetworkManager(
+        private val getRosterHandler: suspend (String) -> List<Roster> = { emptyList() },
         private val getEntriesHandler: suspend (String) -> List<Entry> = { emptyList() },
         private val saveEntryHandler: suspend (Entry) -> Boolean = { true },
         private val saveOutcomeHandler: (suspend (Entry) -> SaveEntryOutcome)? = null
     ) : NetworkManager() {
-        override suspend fun getRoster(section: String): List<Roster> = emptyList()
+        override suspend fun getRoster(section: String): List<Roster> = getRosterHandler(section)
         override suspend fun getEntries(section: String): List<Entry> = getEntriesHandler(section)
         override suspend fun saveEntryWithOutcome(entry: Entry): SaveEntryOutcome {
             if (saveOutcomeHandler != null) return saveOutcomeHandler.invoke(entry)
@@ -403,5 +409,50 @@ class SaveAndSyncSafetyTest {
         assertEquals(15_000, NetworkManager.CONNECT_TIMEOUT_MS)
         assertEquals(60_000, NetworkManager.DEFAULT_READ_TIMEOUT_MS)
         assertEquals(180_000, NetworkManager.LONG_READ_TIMEOUT_MS)
+    }
+
+    @Test
+    fun refreshRoster_removesOnlyStudentsWithoutEntriesAndMarksRetainedOffRoster() = runTest {
+        val dao = FakeResultDao()
+        dao.insertRoster(
+            listOf(
+                Roster(roll = 1, section = "A", name = "On Roster"),
+                Roster(roll = 2, section = "A", name = "Removed With Entry"),
+                Roster(roll = 3, section = "A", name = "Removed Without Entry"),
+                Roster(roll = 1, section = "B", name = "Other Section")
+            )
+        )
+        dao.insertEntry(entry(roll = 2, section = "A", marks = 720, state = SyncState.DRAFT))
+
+        val network = FakeNetworkManager(
+            getRosterHandler = {
+                listOf(
+                    Roster(roll = 1, section = "A", name = "On Roster Updated"),
+                    Roster(roll = 4, section = "A", name = "New Student")
+                )
+            }
+        )
+        val repo = ResultRepository(dao, network)
+
+        repo.refreshRoster("A")
+
+        val remainingA = dao.getRoster("A").map { it.roll }
+        assertEquals(listOf(1, 2, 4), remainingA)
+        assertEquals("On Roster Updated", dao.getRoster("A").first { it.roll == 1 }.name)
+        assertEquals(720, dao.getEntry("A", 2)?.totalMarks)
+        assertEquals(setOf(2), repo.offRosterRollsBySection.value["A"])
+        assertEquals(listOf(1), dao.getRoster("B").map { it.roll })
+    }
+
+    @Test
+    fun refreshRoster_ignoresEmptyServerRoster() = runTest {
+        val dao = FakeResultDao()
+        dao.insertRoster(listOf(Roster(roll = 1, section = "A", name = "Existing")))
+        val repo = ResultRepository(dao, FakeNetworkManager(getRosterHandler = { emptyList() }))
+
+        repo.refreshRoster("A")
+
+        assertEquals(listOf(1), dao.getRoster("A").map { it.roll })
+        assertTrue(repo.offRosterRollsBySection.value["A"].isNullOrEmpty())
     }
 }

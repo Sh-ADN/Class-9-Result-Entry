@@ -292,7 +292,7 @@ fun availableGroupFilters(students: List<SummaryStudent>): List<String> =
 
 fun computeGroupSummaries(students: List<SummaryStudent>): List<GroupSummary> {
     val byGroup = students.groupBy { canonicalGroup(it.group) }
-    return STANDARD_GROUPS.map { group ->
+    return availableGroupFilters(students).map { group ->
         val list = byGroup[group].orEmpty()
         GroupSummary(
             group = group,

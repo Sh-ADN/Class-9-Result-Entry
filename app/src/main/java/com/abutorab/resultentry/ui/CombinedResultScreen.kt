@@ -32,9 +32,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.abutorab.resultentry.R
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -94,7 +96,7 @@ fun CombinedResultScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Combined Result") },
+                title = { Text(stringResource(R.string.label_combined_result)) },
                 navigationIcon = {
                     IconButton(
                         onClick = onNavigateBack,

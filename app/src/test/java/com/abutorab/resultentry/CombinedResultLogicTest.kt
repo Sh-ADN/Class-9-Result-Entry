@@ -54,7 +54,10 @@ class CombinedResultLogicTest {
     @Test
     fun computeGroupSummaries_countsFromStudentsListOnly() {
         val summaries = computeGroupSummaries(sampleStudents)
-        assertEquals(listOf(GROUP_SCIENCE, GROUP_BUSINESS, GROUP_HUMANITIES), summaries.map { it.group })
+        assertEquals(
+            listOf(GROUP_SCIENCE, GROUP_BUSINESS, GROUP_HUMANITIES, GROUP_UNASSIGNED),
+            summaries.map { it.group }
+        )
 
         val science = summaries[0]
         assertEquals(2, science.meritCount)
@@ -73,6 +76,18 @@ class CombinedResultLogicTest {
         assertEquals(1, humanities.specialCount)
         assertEquals(0, humanities.notPassedCount)
         assertEquals(1, humanities.totalCount)
+
+        val unassigned = summaries[3]
+        assertEquals(0, unassigned.meritCount)
+        assertEquals(0, unassigned.specialCount)
+        assertEquals(1, unassigned.notPassedCount)
+        assertEquals(1, unassigned.totalCount)
+
+        val withoutUnassigned = sampleStudents.filterNot { it.group == GROUP_UNASSIGNED }
+        assertEquals(
+            listOf(GROUP_SCIENCE, GROUP_BUSINESS, GROUP_HUMANITIES),
+            computeGroupSummaries(withoutUnassigned).map { it.group }
+        )
     }
 
     @Test

@@ -14,6 +14,9 @@ interface ResultDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRoster(roster: List<Roster>)
 
+    @Delete
+    suspend fun deleteRosterRows(rows: List<Roster>)
+
     @Query("SELECT * FROM entry WHERE section = :section")
     fun getEntriesFlow(section: String): Flow<List<Entry>>
     
