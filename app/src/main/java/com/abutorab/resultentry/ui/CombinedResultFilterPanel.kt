@@ -78,6 +78,7 @@ import com.abutorab.resultentry.data.GROUP_BUSINESS
 import com.abutorab.resultentry.data.GROUP_HUMANITIES
 import com.abutorab.resultentry.data.GROUP_SCIENCE
 import com.abutorab.resultentry.data.GROUP_UNASSIGNED
+import com.abutorab.resultentry.data.ResultCategory
 import com.abutorab.resultentry.data.SummaryStudent
 
 
@@ -85,13 +86,14 @@ import com.abutorab.resultentry.data.SummaryStudent
 fun CombinedFilterPanel(
     filter: CombinedFilterState,
     availableGroups: List<String>,
+    categories: List<ResultCategory>,
     filteredCount: Int,
     totalStudents: Int,
     onSearchChange: (String) -> Unit,
     onGroupSelect: (String?) -> Unit,
     onSectionSelect: (String?) -> Unit,
     onStatusSelect: (PassStatusFilter) -> Unit,
-    onListCategorySelect: (ListCategoryFilter) -> Unit,
+    onCategorySelect: (String?) -> Unit,
     onClearFilters: () -> Unit
 ) {
     Column(
@@ -226,11 +228,16 @@ fun CombinedFilterPanel(
 
         // Row 4: তালিকা
         FilterChipRow(label = "তালিকা") {
-            ListCategoryFilter.entries.forEach { entry ->
+            SingleSelectFilterChip(
+                label = "সব",
+                selected = filter.selectedCategoryKey == null,
+                onClick = { onCategorySelect(null) }
+            )
+            categories.forEach { category ->
                 SingleSelectFilterChip(
-                    label = entry.label,
-                    selected = filter.selectedListCategory == entry,
-                    onClick = { onListCategorySelect(entry) }
+                    label = category.label,
+                    selected = filter.selectedCategoryKey == category.key,
+                    onClick = { onCategorySelect(category.key) }
                 )
             }
         }

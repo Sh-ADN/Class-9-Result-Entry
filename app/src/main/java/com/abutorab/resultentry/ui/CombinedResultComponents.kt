@@ -71,13 +71,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.abutorab.resultentry.R
-import com.abutorab.resultentry.data.CATEGORY_MERIT
-import com.abutorab.resultentry.data.CATEGORY_NOT_PASSED
-import com.abutorab.resultentry.data.CATEGORY_SPECIAL_CONSIDERATION
+import com.abutorab.resultentry.data.DEFAULT_RESULT_CATEGORIES
 import com.abutorab.resultentry.data.GROUP_BUSINESS
 import com.abutorab.resultentry.data.GROUP_HUMANITIES
 import com.abutorab.resultentry.data.GROUP_SCIENCE
 import com.abutorab.resultentry.data.GROUP_UNASSIGNED
+import com.abutorab.resultentry.data.ResultCategory
 import com.abutorab.resultentry.data.SummaryStudent
 
 
@@ -298,13 +297,14 @@ fun MissingGroupWarningBanner(
 @Composable
 fun GroupSummarySection(
     groupSummaries: List<GroupSummary>,
+    categories: List<ResultCategory>,
     totalStudents: Int,
     totalPassed: Int,
     totalFailed: Int,
     isExpanded: Boolean,
     currentFilter: CombinedFilterState,
     onToggleExpanded: () -> Unit,
-    onApplySummaryFilter: (String, PassStatusFilter, ListCategoryFilter) -> Unit
+    onApplySummaryFilter: (String, PassStatusFilter, String?) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -373,6 +373,7 @@ fun GroupSummarySection(
                 groupSummaries.forEach { summary ->
                     GroupSummaryCard(
                         summary = summary,
+                        categories = categories,
                         currentFilter = currentFilter,
                         onApplyFilter = onApplySummaryFilter
                     )
@@ -385,14 +386,16 @@ fun GroupSummarySection(
 @Composable
 private fun GroupSummaryCard(
     summary: GroupSummary,
+    categories: List<ResultCategory>,
     currentFilter: CombinedFilterState,
-    onApplyFilter: (String, PassStatusFilter, ListCategoryFilter) -> Unit
+    onApplyFilter: (String, PassStatusFilter, String?) -> Unit
 ) {
+    val resolvedCategories = resolveCategories(categories)
     val accent = groupAccentColor(summary.group)
     val isThisGroup = currentFilter.selectedGroup == summary.group && currentFilter.selectedSection == null
     val isTotalSelected = isThisGroup &&
         currentFilter.selectedStatus == PassStatusFilter.ALL &&
-        currentFilter.selectedListCategory == ListCategoryFilter.ALL
+        currentFilter.selectedCategoryKey == null
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -431,7 +434,7 @@ private fun GroupSummaryCard(
                             if (isTotalSelected) accent else MaterialTheme.colorScheme.surfaceVariant
                         )
                         .clickable {
-                            onApplyFilter(summary.group, PassStatusFilter.ALL, ListCategoryFilter.ALL)
+                            onApplyFilter(summary.group, PassStatusFilter.ALL, null)
                         }
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
@@ -445,42 +448,40 @@ private fun GroupSummaryCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                SummaryCountCell(
-                    label = "মেধা",
-                    count = summary.meritCount,
-                    colors = categoryColors(CATEGORY_MERIT),
-                    isSelected = isThisGroup && currentFilter.selectedListCategory == ListCategoryFilter.MERIT,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onApplyFilter(summary.group, PassStatusFilter.ALL, ListCategoryFilter.MERIT)
+            val rowSize = if (resolvedCategories.size <= 3) {
+                resolvedCategories.size.coerceAtLeast(1)
+            } else {
+                (resolvedCategories.size + 1) / 2
+            }
+            val categoryRows = resolvedCategories.chunked(rowSize)
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                categoryRows.forEach { rowCategories ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowCategories.forEach { category ->
+                            SummaryCountCell(
+                                label = category.shortLabel,
+                                count = summary.categoryCounts[category.key] ?: 0,
+                                colors = categoryColors(category.key),
+                                isSelected = isThisGroup &&
+                                    currentFilter.selectedStatus == PassStatusFilter.ALL &&
+                                    currentFilter.selectedCategoryKey == category.key,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("summary_cell_${summary.group}_${category.key}"),
+                                onClick = {
+                                    onApplyFilter(summary.group, PassStatusFilter.ALL, category.key)
+                                }
+                            )
+                        }
+                        repeat(rowSize - rowCategories.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
-                )
-                SummaryCountCell(
-                    label = "বিশেষ",
-                    count = summary.specialCount,
-                    colors = categoryColors(CATEGORY_SPECIAL_CONSIDERATION),
-                    isSelected = isThisGroup && currentFilter.selectedListCategory == ListCategoryFilter.SPECIAL_CONSIDERATION,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onApplyFilter(summary.group, PassStatusFilter.ALL, ListCategoryFilter.SPECIAL_CONSIDERATION)
-                    }
-                )
-                SummaryCountCell(
-                    label = "অনুত্তীর্ণ",
-                    count = summary.notPassedCount,
-                    colors = categoryColors(CATEGORY_NOT_PASSED),
-                    isSelected = isThisGroup &&
-                        currentFilter.selectedStatus == PassStatusFilter.FAIL &&
-                        currentFilter.selectedListCategory == ListCategoryFilter.ALL,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        onApplyFilter(summary.group, PassStatusFilter.FAIL, ListCategoryFilter.ALL)
-                    }
-                )
+                }
             }
         }
     }
@@ -589,10 +590,11 @@ fun GroupStickyHeader(
 @Composable
 fun StudentSummaryRow(
     student: SummaryStudent,
+    categories: List<ResultCategory> = DEFAULT_RESULT_CATEGORIES,
     groupRollTag: String? = null
 ) {
     val colors = categoryColors(student.category)
-    val categoryText = categoryLabel(student.category)
+    val categoryText = categoryLabel(student.category, categories)
     val tagColors = groupRollTagColors(student.group)
 
     Card(

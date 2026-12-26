@@ -225,13 +225,8 @@ fun RosterScreen(
             .thenByDescending { it.entry?.totalMarks ?: 0 }
             .thenBy { it.roster.roll }
     }
-    val specialComparator = remember {
-        compareBy<StudentResult> {
-            val fc = it.entry?.failedCount ?: Int.MAX_VALUE
-            if (fc >= 4) 4 else fc
-        }
-            .thenByDescending { it.entry?.totalMarks ?: 0 }
-            .thenBy { it.entry?.failedCount ?: Int.MAX_VALUE }
+    val failedComparator = remember {
+        compareByDescending<StudentResult> { it.entry?.totalMarks ?: 0 }
             .thenBy { it.roster.roll }
     }
 
@@ -240,10 +235,7 @@ fun RosterScreen(
             ConsiderationCategory.MERIT -> sectionResults
                 .filter { it.entry != null && it.entry.failedCount == 0 }
                 .sortedWith(meritComparator)
-            ConsiderationCategory.SPECIAL -> sectionResults
-                .filter { it.entry != null && it.entry.failedCount > 0 }
-                .sortedWith(specialComparator)
-            null -> emptyList()
+            ConsiderationCategory.SPECIAL, null -> emptyList()
         }
         rankedStudents.mapIndexed { index, student ->
             student.roster.roll to (index + 1)
@@ -258,7 +250,7 @@ fun RosterScreen(
                 .sortedWith(meritComparator)
             selectedCategory == ConsiderationCategory.SPECIAL -> results
                 .filter { it.entry != null && it.entry.failedCount > 0 }
-                .sortedWith(specialComparator)
+                .sortedWith(failedComparator)
             else -> results
         }
     }
@@ -726,7 +718,7 @@ fun RosterScreen(
                             }
                         )
                         CategoryCounterBadge(
-                            title = "বিশেষ বিবেচনা",
+                            title = "ফেল আছে",
                             count = specialCount,
                             isSelected = selectedCategory == ConsiderationCategory.SPECIAL,
                             containerColor = if (isDark) Color(0xFF2E163B) else Color(0xFFF3E5F5),
@@ -823,7 +815,7 @@ fun RosterScreen(
                             ) {
                                 val catTitle = when (selectedCategory) {
                                     ConsiderationCategory.MERIT -> "মেধাতালিকা (০ ফেল) • জিপিএ/নম্বর অনুসারে সাজানো (Rank #)"
-                                    ConsiderationCategory.SPECIAL -> "বিশেষ বিবেচনা (১+ ফেল) • ১F→২F→৩F→৪+F ও নম্বর অনুসারে (Rank #)"
+                                    ConsiderationCategory.SPECIAL -> "ফেল আছে • নম্বর অনুসারে সাজানো · অফিসিয়াল ক্রম Combined Result-এ"
                                     null -> ""
                                 }
                                 Text(
@@ -862,6 +854,7 @@ fun RosterScreen(
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text(
                                     text = when {
+                                        selectedCategory == ConsiderationCategory.SPECIAL -> "ফেল আছে এমন কোনো শিক্ষার্থী নেই"
                                         selectedCategory != null -> "এই বিবেচনা ক্যাটাগরিতে কোনো শিক্ষার্থী নেই"
                                         showOnlyNotStarted -> "সব শিক্ষার্থীর ফলাফল ইতিমধ্যে এন্ট্রি করা হয়েছে"
                                         searchQuery.isNotBlank() -> "কোনো মিল পাওয়া যায়নি"
@@ -889,7 +882,7 @@ fun RosterScreen(
                         key = { _, it -> "${it.roster.section}_${it.roster.roll}" },
                         contentType = { _, _ -> "student_row" }
                     ) { index, result ->
-                        val serialRank = if (selectedCategory != null) rankMap[result.roster.roll] else null
+                        val serialRank = if (selectedCategory == ConsiderationCategory.MERIT) rankMap[result.roster.roll] else null
                         val rowDraft = rowDrafts[draftKey(result.roster.section, result.roster.roll)]
                         if (result.roster.roll in offRosterRolls) {
                             Surface(

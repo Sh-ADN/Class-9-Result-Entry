@@ -185,14 +185,15 @@ fun CombinedResultScreen(
                         item(key = "group_summary_section") {
                             GroupSummarySection(
                                 groupSummaries = uiState.groupSummaries,
+                                categories = uiState.categories,
                                 totalStudents = uiState.totalStudents,
                                 totalPassed = uiState.totalPassed,
                                 totalFailed = uiState.totalFailed,
                                 isExpanded = uiState.isSummaryExpanded,
                                 currentFilter = uiState.filter,
                                 onToggleExpanded = { viewModel.toggleSummaryExpanded() },
-                                onApplySummaryFilter = { group, status, listCategory ->
-                                    viewModel.applyGroupSummaryFilter(group, status, listCategory)
+                                onApplySummaryFilter = { group, status, categoryKey ->
+                                    viewModel.applyGroupSummaryFilter(group, status, categoryKey)
                                 }
                             )
                         }
@@ -201,13 +202,14 @@ fun CombinedResultScreen(
                             CombinedFilterPanel(
                                 filter = uiState.filter,
                                 availableGroups = uiState.availableGroups,
+                                categories = uiState.categories,
                                 filteredCount = uiState.filteredCount,
                                 totalStudents = uiState.totalStudents,
                                 onSearchChange = { viewModel.setSearchQuery(it) },
                                 onGroupSelect = { viewModel.setSelectedGroup(it) },
                                 onSectionSelect = { viewModel.setSelectedSection(it) },
                                 onStatusSelect = { viewModel.setSelectedStatus(it) },
-                                onListCategorySelect = { viewModel.setSelectedListCategory(it) },
+                                onCategorySelect = { viewModel.setSelectedCategoryKey(it) },
                                 onClearFilters = { viewModel.clearFilters() }
                             )
                             HorizontalDivider()
@@ -237,6 +239,7 @@ fun CombinedResultScreen(
                                 ) { _, student ->
                                     StudentSummaryRow(
                                         student = student,
+                                        categories = uiState.categories,
                                         groupRollTag = uiState.groupRollTags[studentKey(student)]
                                     )
                                 }

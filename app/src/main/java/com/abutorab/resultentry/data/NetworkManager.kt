@@ -43,6 +43,42 @@ internal fun classifySaveEntryResponse(response: String): SaveEntryOutcome {
 internal fun isSaveEntryResponseSuccessful(response: String): Boolean =
     classifySaveEntryResponse(response) is SaveEntryOutcome.Success
 
+private fun JSONObject.optCleanString(key: String): String {
+    if (!has(key) || isNull(key)) return ""
+    return optString(key, "").trim()
+}
+
+internal fun parseResultCategories(obj: JSONObject): List<ResultCategory> {
+    if (!obj.has("categories") || obj.isNull("categories")) {
+        return DEFAULT_RESULT_CATEGORIES
+    }
+    val arr = obj.optJSONArray("categories") ?: return DEFAULT_RESULT_CATEGORIES
+    val seenKeys = mutableSetOf<String>()
+    val result = mutableListOf<ResultCategory>()
+    for (i in 0 until arr.length()) {
+        val item = arr.optJSONObject(i) ?: continue
+        val key = item.optCleanString("key")
+        if (key.isEmpty() || !seenKeys.add(key)) continue
+        val label = item.optCleanString("label").ifEmpty { key }
+        val shortLabel = item.optCleanString("shortLabel").ifEmpty { label }
+        val defaultPassed = key != CATEGORY_NOT_PASSED
+        val passed = if (item.has("passed") && !item.isNull("passed")) {
+            item.optBoolean("passed", defaultPassed)
+        } else {
+            defaultPassed
+        }
+        result.add(
+            ResultCategory(
+                key = key,
+                label = label,
+                shortLabel = shortLabel,
+                passed = passed
+            )
+        )
+    }
+    return result.ifEmpty { DEFAULT_RESULT_CATEGORIES }
+}
+
 open class NetworkManager {
     companion object {
         const val CONNECT_TIMEOUT_MS = 15_000
@@ -259,7 +295,7 @@ open class NetworkManager {
                             totalMarks = item.getInt("totalMarks"),
                             failedCount = item.getInt("failedCount"),
                             gpa = item.optDoubleOrNull("gpa"),
-                            category = normalizeSummaryCategory(item.getString("category")),
+                            category = item.getString("category").trim(),
                             newRoll = item.optIntOrNull("newRoll"),
                             group = group
                         )
@@ -268,18 +304,14 @@ open class NetworkManager {
                 val countsObj = jsonObj.getJSONObject("counts")
                 val counts = parseSummaryCounts(countsObj)
                 val warnings = parseResultWarnings(jsonObj)
-                SummaryResponse(students, counts, warnings)
+                val categories = parseResultCategories(jsonObj)
+                SummaryResponse(students, counts, warnings, categories)
             } else {
                 throw Exception("Failed to fetch summary: ${connection.responseCode}")
             }
         } finally {
             connection.disconnect()
         }
-    }
-
-    private fun normalizeSummaryCategory(raw: String): String = when (raw) {
-        CATEGORY_1ST_CONSIDERATION, CATEGORY_2ND_CONSIDERATION -> CATEGORY_SPECIAL_CONSIDERATION
-        else -> raw
     }
 
     private fun parseSummaryCounts(obj: JSONObject): SummaryCounts {

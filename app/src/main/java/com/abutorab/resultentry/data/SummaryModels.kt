@@ -6,10 +6,36 @@ const val GROUP_HUMANITIES = "মানবিক"
 const val GROUP_UNASSIGNED = "গ্রুপ অনির্ধারিত"
 
 const val CATEGORY_MERIT = "MERIT"
-const val CATEGORY_1ST_CONSIDERATION = "1ST_CONSIDERATION"
-const val CATEGORY_2ND_CONSIDERATION = "2ND_CONSIDERATION"
 const val CATEGORY_SPECIAL_CONSIDERATION = "SPECIAL_CONSIDERATION"
 const val CATEGORY_NOT_PASSED = "NOT_PASSED"
+
+data class ResultCategory(
+    val key: String,
+    val label: String,
+    val shortLabel: String,
+    val passed: Boolean
+)
+
+val DEFAULT_RESULT_CATEGORIES: List<ResultCategory> = listOf(
+    ResultCategory(
+        key = CATEGORY_MERIT,
+        label = "মেধাতালিকা",
+        shortLabel = "মেধা",
+        passed = true
+    ),
+    ResultCategory(
+        key = CATEGORY_SPECIAL_CONSIDERATION,
+        label = "বিশেষ বিবেচনা",
+        shortLabel = "বিশেষ",
+        passed = true
+    ),
+    ResultCategory(
+        key = CATEGORY_NOT_PASSED,
+        label = "অনুত্তীর্ণ",
+        shortLabel = "অনুত্তীর্ণ",
+        passed = false
+    )
+)
 
 data class SummaryStudent(
     val oldRoll: Int,
@@ -59,7 +85,8 @@ data class ResultWarnings(
 data class SummaryResponse(
     val students: List<SummaryStudent>,
     val counts: SummaryCounts,
-    val warnings: ResultWarnings? = null
+    val warnings: ResultWarnings? = null,
+    val categories: List<ResultCategory> = DEFAULT_RESULT_CATEGORIES
 )
 
 data class GenerateDocResponse(

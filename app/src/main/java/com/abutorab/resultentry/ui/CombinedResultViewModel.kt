@@ -5,9 +5,11 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.CreationExtras
 import com.abutorab.resultentry.MyApplication
+import com.abutorab.resultentry.data.DEFAULT_RESULT_CATEGORIES
 import com.abutorab.resultentry.data.Entry
 import com.abutorab.resultentry.data.GROUP_UNASSIGNED
 import com.abutorab.resultentry.data.NetworkManager
+import com.abutorab.resultentry.data.ResultCategory
 import com.abutorab.resultentry.data.ResultRepository
 import com.abutorab.resultentry.data.ResultWarnings
 import com.abutorab.resultentry.data.SummaryResponse
@@ -48,8 +50,9 @@ data class CombinedResultUiState(
     val docFontSize: Double? = null,
     val filter: CombinedFilterState = CombinedFilterState(),
     val isSummaryExpanded: Boolean = true,
+    val categories: List<ResultCategory> = DEFAULT_RESULT_CATEGORIES,
     val groupSummaries: List<GroupSummary> = STANDARD_GROUPS.map {
-        GroupSummary(it, 0, 0, 0, 0)
+        GroupSummary(it, emptyMap(), 0)
     },
     val availableGroups: List<String> = STANDARD_GROUPS,
     val unassignedGroupCount: Int = 0,
@@ -118,18 +121,27 @@ class CombinedResultViewModel(
         _dialogs
     ) { (summary, unsentEntries), filter, isSummaryExpanded, operation, dialogs ->
         val students = summary?.students.orEmpty()
+        val categories = resolveCategories(summary?.categories ?: DEFAULT_RESULT_CATEGORIES)
         val unassignedCount = countUnassignedGroup(students)
         val availableGroups = availableGroupFilters(students)
-        // If user had filtered to GROUP_UNASSIGNED and a refresh fixed all missing groups, reset group filter.
-        val effectiveFilter = if (
-            filter.selectedGroup == GROUP_UNASSIGNED && unassignedCount == 0
-        ) {
-            filter.copy(selectedGroup = null)
-        } else {
-            filter
-        }
-        val groupRollTags = computeGroupRollTags(students)
-        val filtered = filterStudents(students, effectiveFilter, groupRollTags)
+        // Reset group/category filters if a refresh removed them.
+        val effectiveFilter = filter.copy(
+            selectedGroup = if (filter.selectedGroup == GROUP_UNASSIGNED && unassignedCount == 0) {
+                null
+            } else {
+                filter.selectedGroup
+            },
+            selectedCategoryKey = if (
+                filter.selectedCategoryKey != null &&
+                categories.none { it.key == filter.selectedCategoryKey }
+            ) {
+                null
+            } else {
+                filter.selectedCategoryKey
+            }
+        )
+        val groupRollTags = computeGroupRollTags(students, categories)
+        val filtered = filterStudents(students, effectiveFilter, categories, groupRollTags)
         val grouped = groupAndSortStudents(filtered)
         val orderedFiltered = grouped.flatMap { it.students }
 
@@ -142,12 +154,13 @@ class CombinedResultViewModel(
             docFontSize = operation.docFontSize,
             filter = effectiveFilter,
             isSummaryExpanded = isSummaryExpanded,
-            groupSummaries = computeGroupSummaries(students),
+            categories = categories,
+            groupSummaries = computeGroupSummaries(students, categories),
             availableGroups = availableGroups,
             unassignedGroupCount = unassignedCount,
             totalStudents = students.size,
-            totalPassed = students.count { isPassCategory(it.category) },
-            totalFailed = students.count { isFailCategory(it.category) },
+            totalPassed = students.count { isPassCategory(it.category, categories) },
+            totalFailed = students.count { isFailCategory(it.category, categories) },
             groupedStudents = grouped,
             orderedFilteredStudents = orderedFiltered,
             groupRollTags = groupRollTags,
@@ -300,8 +313,8 @@ class CombinedResultViewModel(
         _filter.update { it.copy(selectedStatus = status) }
     }
 
-    fun setSelectedListCategory(category: ListCategoryFilter) {
-        _filter.update { it.copy(selectedListCategory = category) }
+    fun setSelectedCategoryKey(categoryKey: String?) {
+        _filter.update { it.copy(selectedCategoryKey = categoryKey) }
     }
 
     fun setSearchQuery(query: String) {
@@ -315,14 +328,14 @@ class CombinedResultViewModel(
     fun applyGroupSummaryFilter(
         group: String,
         status: PassStatusFilter = PassStatusFilter.ALL,
-        listCategory: ListCategoryFilter = ListCategoryFilter.ALL
+        categoryKey: String? = null
     ) {
         _filter.update {
             it.copy(
                 selectedGroup = group,
                 selectedSection = null,
                 selectedStatus = status,
-                selectedListCategory = listCategory
+                selectedCategoryKey = categoryKey
             )
         }
     }
@@ -337,6 +350,7 @@ class CombinedResultViewModel(
 
     fun buildCurrentCsv(): String = buildFilteredCsv(
         students = uiState.value.orderedFilteredStudents,
+        categories = uiState.value.categories,
         groupRollTags = uiState.value.groupRollTags
     )
 

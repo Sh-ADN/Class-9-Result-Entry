@@ -1,15 +1,13 @@
 package com.abutorab.resultentry.ui
 
-import com.abutorab.resultentry.data.CATEGORY_1ST_CONSIDERATION
-import com.abutorab.resultentry.data.CATEGORY_2ND_CONSIDERATION
-import com.abutorab.resultentry.data.CATEGORY_MERIT
 import com.abutorab.resultentry.data.CATEGORY_NOT_PASSED
-import com.abutorab.resultentry.data.CATEGORY_SPECIAL_CONSIDERATION
+import com.abutorab.resultentry.data.DEFAULT_RESULT_CATEGORIES
 import com.abutorab.resultentry.data.Entry
 import com.abutorab.resultentry.data.GROUP_BUSINESS
 import com.abutorab.resultentry.data.GROUP_HUMANITIES
 import com.abutorab.resultentry.data.GROUP_SCIENCE
 import com.abutorab.resultentry.data.GROUP_UNASSIGNED
+import com.abutorab.resultentry.data.ResultCategory
 import com.abutorab.resultentry.data.ResultWarnings
 import com.abutorab.resultentry.data.SummaryStudent
 import java.math.BigDecimal
@@ -30,44 +28,30 @@ val GROUP_ORDER: Map<String, Int> = mapOf(
     GROUP_UNASSIGNED to 3
 )
 
-val CATEGORY_ORDER: Map<String, Int> = mapOf(
-    CATEGORY_MERIT to 0,
-    CATEGORY_SPECIAL_CONSIDERATION to 1,
-    CATEGORY_NOT_PASSED to 2
-)
-
 enum class PassStatusFilter {
     ALL,
     PASS,
     FAIL
 }
 
-enum class ListCategoryFilter(val categoryKey: String?, val label: String) {
-    ALL(null, "সব"),
-    MERIT(CATEGORY_MERIT, "মেধাতালিকা"),
-    SPECIAL_CONSIDERATION(CATEGORY_SPECIAL_CONSIDERATION, "বিশেষ বিবেচনা")
-}
-
 data class CombinedFilterState(
     val selectedGroup: String? = null,
     val selectedSection: String? = null,
     val selectedStatus: PassStatusFilter = PassStatusFilter.ALL,
-    val selectedListCategory: ListCategoryFilter = ListCategoryFilter.ALL,
+    val selectedCategoryKey: String? = null,
     val searchQuery: String = ""
 ) {
     val hasActiveFilters: Boolean
         get() = selectedGroup != null ||
             selectedSection != null ||
             selectedStatus != PassStatusFilter.ALL ||
-            selectedListCategory != ListCategoryFilter.ALL ||
+            selectedCategoryKey != null ||
             searchQuery.isNotBlank()
 }
 
 data class GroupSummary(
     val group: String,
-    val meritCount: Int,
-    val specialCount: Int,
-    val notPassedCount: Int,
+    val categoryCounts: Map<String, Int>,
     val totalCount: Int
 )
 
@@ -92,13 +76,11 @@ fun canonicalGroup(rawGroup: String?): String {
     }
 }
 
-fun canonicalCategory(category: String): String = when (category) {
-    CATEGORY_1ST_CONSIDERATION, CATEGORY_2ND_CONSIDERATION -> CATEGORY_SPECIAL_CONSIDERATION
-    else -> category
-}
+fun resolveCategories(categories: List<ResultCategory>): List<ResultCategory> =
+    categories.ifEmpty { DEFAULT_RESULT_CATEGORIES }
 
-fun specialRankBucket(failedCount: Int): Int =
-    if (failedCount >= 4) 4 else failedCount
+fun findCategory(categoryKey: String, categories: List<ResultCategory>): ResultCategory? =
+    categories.firstOrNull { it.key == categoryKey }
 
 fun studentKey(student: SummaryStudent): String =
     "${student.section.uppercase(Locale.US)}_${student.oldRoll}"
@@ -112,22 +94,22 @@ fun groupRollPrefix(group: String): String? = when (canonicalGroup(group)) {
 
 private val ROLL_TAG_QUERY_REGEX = Regex("^([a-zA-Z])-?(\\d+)$")
 
-fun computeGroupRollTags(students: List<SummaryStudent>): Map<String, String> {
+fun computeGroupRollTags(
+    students: List<SummaryStudent>,
+    categories: List<ResultCategory> = DEFAULT_RESULT_CATEGORIES
+): Map<String, String> {
     if (students.isEmpty()) return emptyMap()
+    val resolved = resolveCategories(categories)
     val tags = mutableMapOf<String, String>()
     val byGroup = students.groupBy { canonicalGroup(it.group) }
 
     for ((group, groupStudents) in byGroup) {
         val prefix = groupRollPrefix(group) ?: continue
-        val merit = groupStudents.filter { canonicalCategory(it.category) == CATEGORY_MERIT }
-        val special = groupStudents
-            .filter { canonicalCategory(it.category) == CATEGORY_SPECIAL_CONSIDERATION }
-            .sortedWith(::compareSpecialStudents)
-        val orderedEligible = merit + special
-
-        orderedEligible.forEachIndexed { index, student ->
-            tags[studentKey(student)] = "$prefix-${(index + 1).toBengali()}"
-        }
+        groupStudents
+            .filter { isPassCategory(it.category, resolved) }
+            .forEachIndexed { index, student ->
+                tags[studentKey(student)] = "$prefix-${(index + 1).toBengali()}"
+            }
     }
     return tags
 }
@@ -154,24 +136,19 @@ private fun matchesRollTag(rollTag: String, rawQuery: String): Boolean {
         asciiTag.contains(asciiQuery, ignoreCase = true)
 }
 
-fun compareSpecialStudents(a: SummaryStudent, b: SummaryStudent): Int {
-    val bucketDiff = specialRankBucket(a.failedCount) - specialRankBucket(b.failedCount)
-    if (bucketDiff != 0) return bucketDiff
-    if (b.totalMarks != a.totalMarks) return b.totalMarks - a.totalMarks
-    if (a.failedCount != b.failedCount) return a.failedCount - b.failedCount
-    return a.oldRoll - b.oldRoll
-}
-
 fun groupHeaderTitle(group: String): String =
     if (canonicalGroup(group) == GROUP_UNASSIGNED) "অনির্ধারিত" else canonicalGroup(group)
 
-fun isPassCategory(category: String): Boolean {
-    val canonical = canonicalCategory(category)
-    return canonical == CATEGORY_MERIT || canonical == CATEGORY_SPECIAL_CONSIDERATION
-}
+fun isPassCategory(
+    categoryKey: String,
+    categories: List<ResultCategory> = DEFAULT_RESULT_CATEGORIES
+): Boolean = findCategory(categoryKey, resolveCategories(categories))?.passed
+    ?: (categoryKey != CATEGORY_NOT_PASSED)
 
-fun isFailCategory(category: String): Boolean =
-    canonicalCategory(category) == CATEGORY_NOT_PASSED
+fun isFailCategory(
+    categoryKey: String,
+    categories: List<ResultCategory> = DEFAULT_RESULT_CATEGORIES
+): Boolean = !isPassCategory(categoryKey, categories)
 
 fun String.toBengaliDigits(): String = buildString(length) {
     for (ch in this@toBengaliDigits) {
@@ -273,12 +250,10 @@ fun formatFontSizeBengali(fontSize: Double): String {
     return "ফন্ট ${formatted}pt"
 }
 
-fun categoryLabel(category: String): String = when (canonicalCategory(category)) {
-    CATEGORY_MERIT -> "মেধাতালিকা"
-    CATEGORY_SPECIAL_CONSIDERATION -> "বিশেষ বিবেচনা"
-    CATEGORY_NOT_PASSED -> "অনুত্তীর্ণ"
-    else -> category
-}
+fun categoryLabel(
+    categoryKey: String,
+    categories: List<ResultCategory> = DEFAULT_RESULT_CATEGORIES
+): String = findCategory(categoryKey, resolveCategories(categories))?.label ?: categoryKey
 
 fun countUnassignedGroup(students: List<SummaryStudent>): Int =
     students.count { canonicalGroup(it.group) == GROUP_UNASSIGNED }
@@ -290,15 +265,19 @@ fun availableGroupFilters(students: List<SummaryStudent>): List<String> =
         STANDARD_GROUPS
     }
 
-fun computeGroupSummaries(students: List<SummaryStudent>): List<GroupSummary> {
+fun computeGroupSummaries(
+    students: List<SummaryStudent>,
+    categories: List<ResultCategory> = DEFAULT_RESULT_CATEGORIES
+): List<GroupSummary> {
+    val resolved = resolveCategories(categories)
     val byGroup = students.groupBy { canonicalGroup(it.group) }
     return availableGroupFilters(students).map { group ->
         val list = byGroup[group].orEmpty()
         GroupSummary(
             group = group,
-            meritCount = list.count { canonicalCategory(it.category) == CATEGORY_MERIT },
-            specialCount = list.count { canonicalCategory(it.category) == CATEGORY_SPECIAL_CONSIDERATION },
-            notPassedCount = list.count { canonicalCategory(it.category) == CATEGORY_NOT_PASSED },
+            categoryCounts = resolved.associate { cat ->
+                cat.key to list.count { it.category == cat.key }
+            },
             totalCount = list.size
         )
     }
@@ -339,22 +318,23 @@ fun matchesSearch(
 fun filterStudents(
     students: List<SummaryStudent>,
     filter: CombinedFilterState,
-    groupRollTags: Map<String, String> = computeGroupRollTags(students)
+    categories: List<ResultCategory> = DEFAULT_RESULT_CATEGORIES,
+    groupRollTags: Map<String, String> = computeGroupRollTags(students, categories)
 ): List<SummaryStudent> {
+    val resolved = resolveCategories(categories)
     val targetGroup = filter.selectedGroup?.let { canonicalGroup(it) }
     val targetSection = filter.selectedSection?.uppercase(Locale.US)
-    val targetCategory = filter.selectedListCategory.categoryKey
+    val targetCategory = filter.selectedCategoryKey
 
     return students.filter { student ->
-        val category = canonicalCategory(student.category)
         val groupMatches = targetGroup == null || canonicalGroup(student.group) == targetGroup
         val sectionMatches = targetSection == null || student.section.uppercase(Locale.US) == targetSection
         val statusMatches = when (filter.selectedStatus) {
             PassStatusFilter.ALL -> true
-            PassStatusFilter.PASS -> isPassCategory(category)
-            PassStatusFilter.FAIL -> isFailCategory(category)
+            PassStatusFilter.PASS -> isPassCategory(student.category, resolved)
+            PassStatusFilter.FAIL -> isFailCategory(student.category, resolved)
         }
-        val listMatches = targetCategory == null || category == targetCategory
+        val listMatches = targetCategory == null || student.category == targetCategory
         val searchMatches = matchesSearch(student, filter.searchQuery, groupRollTags)
 
         groupMatches && sectionMatches && statusMatches && listMatches && searchMatches
@@ -370,20 +350,10 @@ fun groupAndSortStudents(students: List<SummaryStudent>): List<StudentGroupSecti
     )
 
     return orderedGroups.map { group ->
-        val groupStudents = grouped[group].orEmpty()
-        val merit = groupStudents.filter { canonicalCategory(it.category) == CATEGORY_MERIT }
-        val special = groupStudents
-            .filter { canonicalCategory(it.category) == CATEGORY_SPECIAL_CONSIDERATION }
-            .sortedWith(::compareSpecialStudents)
-        val notPassed = groupStudents.filter { canonicalCategory(it.category) == CATEGORY_NOT_PASSED }
-        val other = groupStudents.filter {
-            val c = canonicalCategory(it.category)
-            c != CATEGORY_MERIT && c != CATEGORY_SPECIAL_CONSIDERATION && c != CATEGORY_NOT_PASSED
-        }
         StudentGroupSection(
             group = group,
             displayTitle = groupHeaderTitle(group),
-            students = merit + special + notPassed + other
+            students = grouped[group].orEmpty()
         )
     }
 }
@@ -399,8 +369,10 @@ private fun csvEscape(value: String): String {
 
 fun buildFilteredCsv(
     students: List<SummaryStudent>,
-    groupRollTags: Map<String, String> = computeGroupRollTags(students)
+    categories: List<ResultCategory> = DEFAULT_RESULT_CATEGORIES,
+    groupRollTags: Map<String, String> = computeGroupRollTags(students, categories)
 ): String {
+    val resolved = resolveCategories(categories)
     val sb = StringBuilder()
     sb.append("Group,Section,OldRoll,NewRoll,Name,TotalMarks,FailedCount,GPA,Category")
     for (student in students) {
@@ -416,7 +388,7 @@ fun buildFilteredCsv(
             student.totalMarks.toString(),
             student.failedCount.toString(),
             gpaStr,
-            canonicalCategory(student.category)
+            categoryLabel(student.category, resolved)
         )
         sb.append(row.joinToString(",") { csvEscape(it) })
     }

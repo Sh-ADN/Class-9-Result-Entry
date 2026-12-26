@@ -89,7 +89,7 @@ internal data class CategoryColors(
 @Composable
 internal fun categoryColors(category: String): CategoryColors {
     val isDark = isSystemInDarkTheme()
-    return when (canonicalCategory(category)) {
+    return when (category) {
         CATEGORY_MERIT -> if (isDark) {
             CategoryColors(Color(0xFF163622), Color(0xFF81C784))
         } else {
